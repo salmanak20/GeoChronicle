@@ -161,16 +161,18 @@ export function ContentWorkspace({ projectId, onSelectProject, onBack }: { proje
     await run(() => contentApi.saveSection(script.id, sectionKey, draftSections[sectionKey] ?? ""), async value => {
       const next = value as ScriptDocument; setScript(next); setDraftSections({}); setScripts(items => items.map(item => item.id === next.id ? next : item));
       setVersions(await contentApi.versions(next.id));
+      if (storyboard) { setNarration(await contentApi.narration(storyboard.id)); setDraftNarration({}); }
     }, "Script section saved as a new version.");
   }
 
   async function setSectionApproval(sectionKey: string, approved: boolean) {
     if (!script) return;
-    await run(() => contentApi.approveSection(script.id, sectionKey, approved), value => {
+    await run(() => contentApi.approveSection(script.id, sectionKey, approved), async value => {
       const result = value as { section_key: string; approved: boolean };
       const sections = script.sections.map(item => item.section_key === result.section_key ? { ...item, approved: result.approved } : item);
       const next = { ...script, sections };
       setScript(next); setScripts(items => items.map(item => item.id === next.id ? next : item));
+      if (!result.approved && storyboard) { setNarration(await contentApi.narration(storyboard.id)); setDraftNarration({}); }
     }, approved ? "Script section approved as a narration source." : "Approval removed. Linked narration segments were invalidated.");
   }
 
@@ -179,6 +181,7 @@ export function ContentWorkspace({ projectId, onSelectProject, onBack }: { proje
     await run(() => contentApi.regenerateSection(script.id, sectionKey), async value => {
       const next = value as ScriptDocument; setScript(next); setScripts(items => items.map(item => item.id === next.id ? next : item));
       setVersions(await contentApi.versions(next.id));
+      if (storyboard) { setNarration(await contentApi.narration(storyboard.id)); setDraftNarration({}); }
     }, "Section regenerated. Previous script content is in version history.");
   }
 

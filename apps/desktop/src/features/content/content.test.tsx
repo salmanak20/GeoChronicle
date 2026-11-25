@@ -16,6 +16,7 @@ const section = { id: 40, section_key: "hook", title: "Hook", content: "Initial 
 const script = { id: 50, project_id: 4, research_session_id: 10, title: "Archive story script", updated_at: "2026-11-25T10:00:00Z", sections: [section] };
 const scene = { id: 60, scene_number: 1, title: "A document", script_section_key: "hook", narration_text: "A record surfaced. It changed the story!", description: "Show the document.", duration_seconds: 18, visual_direction: "Archival close-up.", historical_events: ["Record discovered"], geographic_references: ["Europe"], claim_ids: [30], source_ids: [21], transition_suggestion: "Fade through ink" };
 const board = { id: 70, script_id: 50, schema_version: "1.0", scenes: [scene] };
+let savedNarration: Array<{ id: number; scene_id: number; scene_number: number; segment_number: number; paragraph_number: number; text: string; estimated_duration_seconds: number }> = [];
 
 function setupInvoke() {
   invoke.mockImplementation(async (command: string) => {
@@ -31,10 +32,10 @@ function setupInvoke() {
       case "script_versions": return [{ id: 1, version_number: 1, sections: [section], change_note: "Generated script", created_at: "2026-11-25T10:00:00Z" }];
       case "script_storyboards": return [board];
       case "get_script": return script;
-      case "storyboard_narration": return [];
+      case "storyboard_narration": return savedNarration;
       case "fact_check_claim": return { id: 9, suggested_status: "supported", confidence: 0.8, supporting_evidence: ["One excerpt"], contradicting_evidence: [], method: "ai_assisted_suggestion", created_at: "2026-11-25T10:00:00Z", review_required: true };
       case "review_claim": return { ...claim, verification_status: "supported", reviewer_notes: "Reviewed" };
-      case "update_script_section": return { ...script, sections: [{ ...section, content: "Edited opening." }] };
+      case "update_script_section": savedNarration = []; return { ...script, sections: [{ ...section, content: "Edited opening.", approved: false }] };
       case "set_script_section_approval": return { script_id: 50, section_key: "hook", approved: true };
       case "save_provider_configuration": return { search_provider: "tavily", search_endpoint: "https://search.example/api", search_available: true, ai_provider: "openai_compatible", ai_endpoint: "https://model.example/v1/chat/completions", ai_model: "test-model", ai_available: true, credentials_store: "Windows Credential Manager" };
       case "generate_script": return script;
@@ -47,7 +48,7 @@ function setupInvoke() {
   });
 }
 
-beforeEach(() => { vi.clearAllMocks(); setupInvoke(); });
+beforeEach(() => { vi.clearAllMocks(); savedNarration = []; setupInvoke(); });
 
 describe("ContentWorkspace", () => {
   it("shows sourced research and opens source detail and claim review", async () => {
@@ -76,6 +77,23 @@ describe("ContentWorkspace", () => {
     await user.type(editor, "Edited opening.");
     await user.click(screen.getByRole("button", { name: "Save section" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_script_section", expect.objectContaining({ scriptId: 50, sectionKey: "hook", content: "Edited opening." })));
+  });
+
+  it("removes stale narration from the editor after an approved script section changes", async () => {
+    savedNarration = [{ id: 80, scene_id: 60, scene_number: 1, segment_number: 1, paragraph_number: 1, text: "Previously approved narration.", estimated_duration_seconds: 1.2 }];
+    const user = userEvent.setup();
+    render(<ContentWorkspace projectId={project.id} onBack={vi.fn()} />);
+    await screen.findByText("Two sourced perspectives are available.");
+    await user.click(screen.getByRole("button", { name: "Narration" }));
+    expect(await screen.findByRole("textbox", { name: "Narration segment 1" })).toHaveValue("Previously approved narration.");
+    await user.click(screen.getByRole("button", { name: "Script" }));
+    const editor = await screen.findByRole("textbox", { name: "Hook script text" });
+    await user.clear(editor);
+    await user.type(editor, "Updated approved opening.");
+    await user.click(screen.getByRole("button", { name: "Save section" }));
+    await user.click(screen.getByRole("button", { name: "Narration" }));
+    expect(await screen.findByText("No narration segments")).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("storyboard_narration", { storyboardId: 70 });
   });
 
   it("saves storyboard scenes and narration segments", async () => {
