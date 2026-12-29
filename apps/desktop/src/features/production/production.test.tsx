@@ -17,9 +17,9 @@ const sources: ProductionSources = {
   storyboards: [{ id: 1, title: "Silk Road", scenes: [
     { id: 11, scene_number: 1, title: "Opening", description: "", duration_seconds: 4, geo_scenes: [{ id: 21, name: "Trade map" }], narration: [{ id: 31, text: "Caravans crossed the desert.", estimated_duration_seconds: 3 }] },
     { id: 12, scene_number: 2, title: "Markets", description: "", duration_seconds: 6, geo_scenes: [], narration: [] }] }],
-  geo_scenes: [{ id: 21, name: "Trade map", storyboard_scene_id: 11, markers: 2, routes: 1, regions: 0 }],
+  geo_scenes: [{ id: 21, name: "Trade map", storyboard_scene_id: 11, markers: 2, routes: 1, regions: 0, places: ["Samarkand", "Kashgar"] }],
 };
-const track = (uid: string, kind: "visual" | "audio" | "subtitle", name: string, clips = [] as Timeline["tracks"][number]["clips"]) => ({ uid, kind, name, hidden: false, muted: false, clips });
+const track = (uid: string, kind: "visual" | "audio" | "subtitle", name: string, clips = [] as Timeline["tracks"][number]["clips"]) => ({ uid, kind, name, hidden: false, muted: false, locked: false, volume: 1, role: "standard" as const, duck: false, clips });
 const job = (more: Partial<RenderJob> = {}): RenderJob => ({ id: 70, project_id: 3, timeline_id: 5, kind: "final", status: "running", stage: "Rendering video", progress: 40, settings: { width: 1280, height: 720, fps: 30, quality: "standard", start_ms: 0, duration_ms: 5000, timeline_name: "Main timeline" }, output: null, file_name: null, available: false, error: null, diagnostics: null, created_at: "", finished_at: null, ...more });
 
 let stored: Timeline | null, assets: MediaAsset[], renders: RenderJob[], replies: Record<string, (args: Record<string, unknown>) => unknown>;
@@ -31,13 +31,13 @@ beforeEach(() => {
   vi.restoreAllMocks(); invoke.mockReset();
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   assets = [asset(1, "image", "map.png"), asset(2, "audio", "music.mp3"), asset(3, "subtitle", "urdu.srt")]; renders = [];
-  stored = { id: 5, project_id: 3, name: "Main timeline", revision: 1, duration_ms: 0, issues: [], updated_at: "", subtitle_style: { font_size: 48, color: "#ffffff", background: "outline", background_color: "#000000", position: "bottom" }, export_settings: { resolution: "1080p", fps: 30, quality: "standard" }, tracks: [track("track-v1", "visual", "Video 1"), track("track-a1", "audio", "Audio 1"), track("track-s1", "subtitle", "Subtitles 1")] };
+  stored = { id: 5, project_id: 3, name: "Main timeline", revision: 1, duration_ms: 0, issues: [], updated_at: "", chapters: [], subtitle_style: { font_size: 48, color: "#ffffff", background: "outline", background_color: "#000000", position: "bottom" }, export_settings: { resolution: "1080p", fps: 30, quality: "standard" }, tracks: [track("track-v1", "visual", "Video 1"), track("track-a1", "audio", "Audio 1"), track("track-s1", "subtitle", "Subtitles 1")] };
   replies = {
     get_project: () => ({ id: 3, name: "Silk Road film", aspect_ratio: "16:9" }), list_media_assets: () => assets, production_sources: () => sources,
     list_production_timelines: () => stored ? [{ id: stored.id, name: stored.name, updated_at: "" }] : [], get_production_timeline: () => stored, list_production_renders: () => renders,
     production_engine_status: () => ({ available: true, version: "9.0.2-full", missing: [], message: null }),
     save_production_timeline: ({ payload }) => { const { revision, ...content } = payload as TimelineContent & { revision: number }; stored = { ...stored!, ...content, revision: revision + 1 }; return stored; },
-    create_production_timeline: ({ name }) => { stored = { id: 5, project_id: 3, name: name as string, revision: 1, duration_ms: 0, issues: [], updated_at: "", subtitle_style: { font_size: 48, color: "#ffffff", background: "outline", background_color: "#000000", position: "bottom" }, export_settings: { resolution: "1080p", fps: 30, quality: "standard" }, tracks: [track("track-v1", "visual", "Video 1")] }; return stored; },
+    create_production_timeline: ({ name }) => { stored = { id: 5, project_id: 3, name: name as string, revision: 1, duration_ms: 0, issues: [], updated_at: "", chapters: [], subtitle_style: { font_size: 48, color: "#ffffff", background: "outline", background_color: "#000000", position: "bottom" }, export_settings: { resolution: "1080p", fps: 30, quality: "standard" }, tracks: [track("track-v1", "visual", "Video 1")] }; return stored; },
     media_asset_cues: () => ({ cues: [{ start_ms: 500, end_ms: 1500, text: "خوش آمدید" }], adjusted: 0 }),
   };
   invoke.mockImplementation((command: string, args: Record<string, unknown>) => { try { const reply = replies[command]; return Promise.resolve(reply ? reply(args) : undefined); } catch (reason) { return Promise.reject(reason); } });
@@ -64,7 +64,7 @@ describe("building a timeline", () => {
     await waitFor(() => expect(clips()).toHaveLength(6), { timeout: 3000 });
     expect(lastSave().tracks[0].clips.map(item => [item.kind, item.start_ms])).toEqual([["asset", 0], ["geo_scene", 5000], ["storyboard_scene", 10_000], ["storyboard_scene", 14_000]]);
     expect(lastSave().tracks[1].clips).toMatchObject([{ asset_id: 2, start_ms: 0 }, { kind: "narration", narration_segment_id: 31, start_ms: 10_000, text: "Caravans crossed the desert." }]);
-    expect(Object.keys(clips()[0])).toHaveLength(17);
+    expect(Object.keys(clips()[0])).toHaveLength(19);
     expect(await screen.findByText("All changes saved")).toBeInTheDocument();
   });
   it("moves, trims, undoes, and removes with the keyboard", async () => {

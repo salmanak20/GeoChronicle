@@ -1,7 +1,8 @@
 import { useState } from "react";
-import type { Clip, MediaAsset, ProductionSources, SourceMap, SourceScene, SubtitleStyle, TimelineContent } from "../../types/production";
+import type { Clip, Effects, MediaAsset, ProductionSources, SourceMap, SourceScene, SubtitleStyle, TimelineContent } from "../../types/production";
 import type { Clock } from "./clock";
-import { SecondsField } from "./Inspector";
+import { SecondsField } from "./controls";
+import { draggable } from "./dragItem";
 import { formatTime, mediaUrl } from "./productionApi";
 import { clipEnd, findClip, freeStart, makeClip, moveClip, removeClip, trackFor, trimEnd, trimStart, updateClip, type AssetMap } from "./timelineModel";
 
@@ -13,14 +14,26 @@ export function StoryboardPanel({ projectId, sources, version, onAddScenes, onAd
     const hasNarration = board.scenes.some(scene => scene.narration.length);
     return <section key={board.id}><div className="material-head"><h3 dir="auto">{board.title}</h3><button className="secondary-button" onClick={() => onAddScenes(board.scenes, narration && hasNarration)}>Add all {board.scenes.length}</button></div>
       {hasNarration && <label className="check-field"><input type="checkbox" checked={narration} onChange={event => setNarration(event.target.checked)} /> Include prepared narration</label>}
-      {board.scenes.map(scene => <div className="material-item" key={scene.id}><img src={mediaUrl(projectId, "storyboard", scene.id, version)} alt="" loading="lazy" /><div><strong dir="auto">{scene.scene_number}. {scene.title}</strong><small>{formatTime(scene.duration_seconds * 1000)}{scene.geo_scenes.length ? ` · Map: ${scene.geo_scenes[0].name}` : " · Title card"}{scene.narration.length ? " · Narration" : ""}</small><div className="asset-actions"><button className="secondary-button" aria-label={`Add scene ${scene.title}`} onClick={() => onAddScenes([scene], false)}>Add scene</button>{scene.narration.length > 0 && <button className="secondary-button" aria-label={`Add narration for ${scene.title}`} onClick={() => onAddNarration(scene)}>Add narration</button>}</div></div></div>)}
+      {board.scenes.map(scene => <div className="material-item" key={scene.id} {...draggable({ type: "scene", scene })}><img src={mediaUrl(projectId, "storyboard", scene.id, version)} alt="" loading="lazy" /><div><strong dir="auto">{scene.scene_number}. {scene.title}</strong><small>{formatTime(scene.duration_seconds * 1000)}{scene.geo_scenes.length ? ` · Map: ${scene.geo_scenes[0].name}` : " · Title card"}{scene.narration.length ? " · Narration" : ""}</small><div className="asset-actions"><button className="secondary-button" aria-label={`Add scene ${scene.title}`} onClick={() => onAddScenes([scene], false)}>Add scene</button>{scene.narration.length > 0 && <button className="secondary-button" aria-label={`Add narration for ${scene.title}`} onClick={() => onAddNarration(scene)}>Add narration</button>}</div></div></div>)}
     </section>;
   })}<p className="field-hint">Clips point back to these scenes. Changing the timeline never changes the storyboard.</p></div>;
 }
 
-export function MapsPanel({ projectId, sources, version, onAdd }: { projectId: number; sources: ProductionSources; version: number; onAdd: (map: SourceMap) => void }) {
+export type SequenceOptions = { transition: Effects["transition"]; labels: boolean };
+
+export function MapsPanel({ projectId, sources, version, onAdd, onAddSequence, onLabel }: { projectId: number; sources: ProductionSources; version: number; onAdd: (map: SourceMap) => void; onAddSequence: (maps: SourceMap[], options: SequenceOptions) => void; onLabel: (place: string) => void }) {
+  const [left, setLeft] = useState<Set<number>>(new Set()), [transition, setTransition] = useState<Effects["transition"]>("crossfade"), [labels, setLabels] = useState(true);
   if (!sources.geo_scenes.length) return <p className="field-hint">This project has no map scenes yet. Create one in the Geographic Workspace, then return here.</p>;
-  return <div className="material-list">{sources.geo_scenes.map(map => <div className="material-item" key={map.id}><img src={mediaUrl(projectId, "geo", map.id, version)} alt="" loading="lazy" /><div><strong dir="auto">{map.name}</strong><small>{map.markers} markers · {map.routes} routes · {map.regions} regions</small><div className="asset-actions"><button className="secondary-button" aria-label={`Add map ${map.name}`} onClick={() => onAdd(map)}>Add map</button></div></div></div>)}</div>;
+  const chosen = sources.geo_scenes.filter(map => !left.has(map.id)), several = sources.geo_scenes.length > 1;
+  const toggle = (id: number) => setLeft(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
+  return <div className="material-list">{sources.geo_scenes.map(map => <div className="material-item" key={map.id} {...draggable({ type: "map", map })}><img src={mediaUrl(projectId, "geo", map.id, version)} alt="" loading="lazy" /><div><strong dir="auto">{map.name}</strong><small>{map.markers} markers · {map.routes} routes · {map.regions} regions</small>
+    <div className="asset-actions"><button className="secondary-button" aria-label={`Add map ${map.name}`} onClick={() => onAdd(map)}>Add map</button>{several && <label className="check-field"><input type="checkbox" checked={!left.has(map.id)} aria-label={`Use ${map.name} in the sequence`} onChange={() => toggle(map.id)} /> In sequence</label>}</div>
+    {map.places.length > 0 && <label className="form-field"><span>Label a place at the playhead</span><select value="" onChange={event => onLabel(event.target.value)}><option value="" disabled>Choose a marker</option>{map.places.map((place, index) => <option key={index} value={place}>{place}</option>)}</select></label>}</div></div>)}
+    {several && <fieldset><legend>Map sequence</legend><p className="field-hint">Places maps one after another with a slow zoom, each blending into the next.</p>
+      <label className="form-field"><span>Between maps</span><select value={transition} onChange={event => setTransition(event.target.value as Effects["transition"])}><option value="crossfade">Crossfade</option><option value="dissolve">Dissolve</option></select></label>
+      <label className="check-field"><input type="checkbox" checked={labels} onChange={event => setLabels(event.target.checked)} /> Label each map with its name</label>
+      <button className="primary-button wide" disabled={!chosen.length} onClick={() => onAddSequence(chosen, { transition, labels })}>Add {chosen.length} {chosen.length === 1 ? "map" : "maps"} as a sequence</button></fieldset>}
+  </div>;
 }
 
 const PAGE = 100;

@@ -11,11 +11,13 @@ from sqlalchemy.orm import Session, selectinload
 from app.models import (
     GeoScene, MediaAsset, NarrationSegment, ProductionTimeline, ScriptDocument, Storyboard, StoryboardScene, TimelineClip, TimelineTrack,
 )
-from app.schemas.production import MAX_MEDIA_CLIPS, MAX_SUBTITLES, ClipIn, ExportSettings, SubtitleStyle, TimelineSave
+from app.schemas.production import MAX_MEDIA_CLIPS, MAX_SUBTITLES, ClipIn, Effects, ExportSettings, SubtitleStyle, TextStyle, TimelineSave
+from app.services import fonts
 from app.services.media import MediaError, is_available, thumbnail_path
 
 REFERENCES = {"asset": "asset_id", "storyboard_scene": "storyboard_scene_id", "geo_scene": "geo_scene_id", "narration": "narration_segment_id"}
-TRACK_KINDS = {"visual": {"asset", "storyboard_scene", "geo_scene"}, "audio": {"asset", "narration"}, "subtitle": {"subtitle"}}
+TRACK_KINDS = {"visual": {"asset", "storyboard_scene", "geo_scene", "text"}, "audio": {"asset", "narration"}, "subtitle": {"subtitle"}}
+MAX_PLACES = 50  # Marker names offered as location labels, per map.
 JOIN_TOLERANCE_MS = 20
 TRIM_TOLERANCE_MS = 50
 CLIP_FIELDS = ("uid", "kind", "asset_id", "storyboard_scene_id", "geo_scene_id", "narration_segment_id", "label", "text", "start_ms", "duration_ms",
@@ -83,6 +85,8 @@ def _check_clip(clip: ClipIn, track_kind: str, sources: Sources) -> None:
             raise _reject("invalid_reference", f"“{name}” has a reference that does not fit its type")
     if track_kind != "visual" and clip.crossfade_ms:
         raise _reject("invalid_transition", "Crossfades are only available between visual clips")
+    if track_kind != "visual" and clip.effects != Effects():
+        raise _reject("invalid_effects", "Picture effects are only available on visual clips")
     asset = sources.assets.get(clip.asset_id) if clip.asset_id else None
     if asset is None:
         return
@@ -103,6 +107,9 @@ def save_timeline(timeline: ProductionTimeline, payload: TimelineSave, db: Sessi
     subtitles = sum(clip.kind == "subtitle" for clip in clips)
     if subtitles > MAX_SUBTITLES or len(clips) - subtitles > MAX_MEDIA_CLIPS:
         raise _reject("too_many_clips", f"A timeline can hold {MAX_MEDIA_CLIPS} media clips and {MAX_SUBTITLES} subtitles")
+
+    if len({chapter.uid for chapter in payload.chapters}) != len(payload.chapters):
+        raise _reject("duplicate_ids", "Chapters need unique IDs")
 
     sources = load_sources(timeline.project_id, clips, db)
     known = {clip.uid: clip for clip in db.scalars(select(TimelineClip).where(TimelineClip.timeline_id == timeline.id)).all()}
@@ -132,13 +139,14 @@ def save_timeline(timeline: ProductionTimeline, payload: TimelineSave, db: Sessi
 
     db.execute(delete(TimelineTrack).where(TimelineTrack.timeline_id == timeline.id))
     db.expunge_all()
-    db.add_all([TimelineTrack(timeline_id=timeline.id, uid=track.uid, kind=track.kind, name=track.name, position=index, hidden=track.hidden, muted=track.muted) for index, track in enumerate(payload.tracks)])
+    db.add_all([TimelineTrack(timeline_id=timeline.id, uid=track.uid, kind=track.kind, name=track.name, position=index, hidden=track.hidden, muted=track.muted, locked=track.locked, volume=track.volume, role=track.role, duck=track.duck) for index, track in enumerate(payload.tracks)])
     db.flush()
     db.add_all(rows)
     timeline = db.get(ProductionTimeline, timeline.id)
     timeline.name = payload.name
     timeline.subtitle_style = payload.subtitle_style.model_dump()
     timeline.export_settings = payload.export_settings.model_dump()
+    timeline.chapters = [chapter.model_dump() for chapter in sorted(payload.chapters, key=lambda item: item.start_ms)]
     timeline.revision += 1
     db.commit()
 
@@ -174,6 +182,8 @@ def find_issues(tracks: list[tuple[TimelineTrack, list[TimelineClip]]], sources:
                 add("error", "media_missing", f"The media file “{asset.name}” is missing. Import it again and replace {name}.", clip)
             elif asset and clip.kind in ("asset", "narration") and asset.duration_ms is not None and clip.source_in_ms + clip.duration_ms > asset.duration_ms + TRIM_TOLERANCE_MS:
                 add("error", "invalid_trim", f"{name} is trimmed past the end of its media.", clip)
+            if clip.kind == "text" and (font := (clip.text_style or {}).get("font")) and not fonts.is_installed(font):
+                add("warning", "font_missing", f"The font “{font}” used by {name} is not installed, so another font will be used.", clip)
             if clip.kind == "narration" and clip.asset_id is None:
                 add("warning", "narration_silent", f"{name} has no voice recording attached, so it will be silent.", clip)
             if clip.crossfade_ms:
@@ -202,6 +212,8 @@ def timeline_out(timeline: ProductionTimeline, db: Session) -> dict:
         rows = []
         for clip in clips:
             row = {field: getattr(clip, field) for field in CLIP_FIELDS}
+            row["effects"] = Effects(**(clip.effects or {})).model_dump()
+            row["text_style"] = TextStyle(**(clip.text_style or {})).model_dump() if clip.kind == "text" else None
             scene, geo, asset = sources.scenes.get(clip.storyboard_scene_id), sources.geo.get(clip.geo_scene_id), sources.assets.get(clip.asset_id)
             if clip.kind == "storyboard_scene" and scene:
                 row["label"] = scene.title
@@ -210,11 +222,11 @@ def timeline_out(timeline: ProductionTimeline, db: Session) -> dict:
             elif clip.kind == "asset" and asset:
                 row["label"] = asset.name
             rows.append(row)
-        result.append({"uid": track.uid, "kind": track.kind, "name": track.name, "hidden": track.hidden, "muted": track.muted, "clips": rows})
+        result.append({"uid": track.uid, "kind": track.kind, "name": track.name, "hidden": track.hidden, "muted": track.muted, "locked": track.locked, "volume": track.volume, "role": track.role, "duck": track.duck, "clips": rows})
     return {
         "id": timeline.id, "project_id": timeline.project_id, "name": timeline.name, "revision": timeline.revision,
         "subtitle_style": SubtitleStyle(**timeline.subtitle_style).model_dump(), "export_settings": ExportSettings(**timeline.export_settings).model_dump(),
-        "tracks": result, "duration_ms": max((clip.start_ms + clip.duration_ms for _, clips in tracks for clip in clips), default=0),
+        "tracks": result, "chapters": timeline.chapters or [], "duration_ms": max((clip.start_ms + clip.duration_ms for _, clips in tracks for clip in clips), default=0),
         "issues": find_issues(tracks, sources), "updated_at": timeline.updated_at,
     }
 
@@ -247,6 +259,6 @@ def project_sources(project_id: int, db: Session) -> dict:
                 "narration": [{"id": item.id, "text": item.text, "estimated_duration_seconds": item.estimated_duration_seconds} for item in sorted(scene.narration_segments, key=lambda item: item.segment_number)],
             } for scene in board.scenes],
         } for board in boards],
-        "geo_scenes": [{"id": scene.id, "name": scene.name, "storyboard_scene_id": scene.storyboard_scene_id, "markers": len(scene.markers), "routes": len(scene.routes), "regions": len(scene.regions)} for scene in geo],
+        "geo_scenes": [{"id": scene.id, "name": scene.name, "storyboard_scene_id": scene.storyboard_scene_id, "markers": len(scene.markers), "routes": len(scene.routes), "regions": len(scene.regions),
+                        "places": list(dict.fromkeys(marker.label for marker in scene.markers if marker.visible and marker.label.strip()))[:MAX_PLACES]} for scene in geo],
     }
-

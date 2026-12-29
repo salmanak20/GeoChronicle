@@ -1,4 +1,4 @@
-"""Draw maps, title cards, and subtitles with FFmpeg's libass.
+"""Draw maps, title cards, and subtitles with FFmpeg's libass. Titles are in `titles.py`.
 
 One renderer serves both the editor's stills and the final video, so previews match the export, and
 libass shapes complex scripts (such as Urdu) and falls back to installed Windows fonts.
@@ -44,9 +44,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
 
-def _style(name: str, size: float, *, colour: str = "#ffffff", outline_colour: str = "#000000", outline: float = 0, border: int = 1, align: int = 7, margins: tuple[int, int, int] = (0, 0, 0), bold: bool = False, back: str = "&H00000000") -> str:
+def _style(name: str, size: float, *, colour: str = "#ffffff", outline_colour: str = "#000000", outline: float = 0, border: int = 1, align: int = 7, margins: tuple[int, int, int] = (0, 0, 0), bold: bool = False, italic: bool = False, font: str = FONT, back: str = "&H00000000") -> str:
     left, right, vertical = margins
-    return f"Style: {name},{FONT},{size:.1f},{ass_colour(colour, style=True)},&H00FFFFFF,{ass_colour(outline_colour, style=True)},{back},{-1 if bold else 0},0,0,0,100,100,0,0,{border},{outline:.2f},0,{align},{left},{right},{vertical},1"
+    return f"Style: {name},{font},{size:.1f},{ass_colour(colour, style=True)},&H00FFFFFF,{ass_colour(outline_colour, style=True)},{back},{-1 if bold else 0},{-1 if italic else 0},0,0,100,100,0,0,{border},{outline:.2f},0,{align},{left},{right},{vertical},1"
 
 
 def ass_colour(value: str | None, *, style: bool = False, fallback: str = "#c4a568") -> str:
@@ -288,10 +288,28 @@ def subtitles_ass(cues: list[tuple[float, float, str]], style: dict, width: int,
 
 # ── Stills ────────────────────────────────────────────────────────────────────
 
-def render_still(ass: str, width: int, height: int) -> Path:
+def render_still(ass: str, width: int, height: int, *, transparent: bool = False) -> Path:
     """Rasterise a drawing once and reuse it while its content stays the same."""
+    if not transparent:
+        return _cached_still(f"{width}x{height}\n{ass}", ass, [f"color=c=black:s={width}x{height}:r=1", "-vf", "format=rgb24,ass=filename=still.ass"])
+    # FFmpeg's own transparent drawing misjudges half-transparent colours. Drawing on black and on white
+    # instead shows exactly how much of the background each pixel lets through.
+    dark, light = (f"color=c={colour}:s={width}x{height}:r=1,format=gbrp,ass=filename=still.ass" for colour in ("black", "white"))
+    return _cached_still(f"transparent {width}x{height}\n{ass}", ass, [
+        f"{dark},split[dark][picture];{light}[light];[light][dark]blend=all_mode=subtract,negate,split[cover][plane];"
+        "[plane]extractplanes=g[alpha];[picture][cover]blend=all_mode=divide[colour];[colour][alpha]alphamerge,format=rgba",
+    ])
+
+
+def noise_still(width: int, height: int) -> Path:
+    """Evenly distributed grain for dissolves, coarse enough to survive video compression."""
+    source = f"color=c=black:s={max(2, width // 4)}x{max(2, height // 4)}:r=1,format=gray,geq=lum='random(1)*255.99'"
+    return _cached_still(f"noise {width}x{height}", "", [source])
+
+
+def _cached_still(key: str, ass: str, source: list[str]) -> Path:
     folder = settings.resolved_media_dir() / "cache" / "stills"
-    target = folder / f"{hashlib.sha256(f'{width}x{height}\n{ass}'.encode()).hexdigest()}.png"
+    target = folder / f"{hashlib.sha256(key.encode()).hexdigest()}.png"
     if target.exists():
         target.touch()
         return target
@@ -300,9 +318,9 @@ def render_still(ass: str, width: int, height: int) -> Path:
     try:
         (work / "still.ass").write_text(ass, encoding="utf-8")
         with _still_slots:
-            result = run_tool("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r=1", "-vf", "format=rgb24,ass=filename=still.ass", "-frames:v", "1", "-update", "1", "still.png"], timeout=120, cwd=work)
+            result = run_tool("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", *source, "-frames:v", "1", "-update", "1", "still.png"], timeout=120, cwd=work)
         if result.returncode or not (work / "still.png").exists():
-            raise MediaError("still_failed", "FFmpeg could not draw this map or title card.", 500)
+            raise MediaError("still_failed", "FFmpeg could not draw this map or title.", 500)
         (work / "still.png").replace(target)
     finally:
         shutil.rmtree(work, ignore_errors=True)

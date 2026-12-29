@@ -7,8 +7,8 @@ const video = { id: 1, kind: "video", name: "v.mp4", duration_ms: 10_000, has_au
 const assets = new Map([[1, video]]);
 const clip = (uid: string, start_ms: number, duration_ms: number, more: Partial<Clip> = {}) => makeClip({ kind: "geo_scene", geo_scene_id: 1, uid, start_ms, duration_ms, ...more });
 const content = (...clips: Clip[]): TimelineContent => ({
-  name: "T", subtitle_style: { font_size: 48, color: "#ffffff", background: "outline", background_color: "#000000", position: "bottom" }, export_settings: { resolution: "720p", fps: 30, quality: "standard" },
-  tracks: [{ uid: "v1", kind: "visual", name: "Video 1", hidden: false, muted: false, clips }, { uid: "v2", kind: "visual", name: "Video 2", hidden: false, muted: false, clips: [] }, { uid: "a1", kind: "audio", name: "Audio 1", hidden: false, muted: false, clips: [] }],
+  name: "T", chapters: [], subtitle_style: { font_size: 48, color: "#ffffff", background: "outline", background_color: "#000000", position: "bottom" }, export_settings: { resolution: "720p", fps: 30, quality: "standard" },
+  tracks: [{ uid: "v1", kind: "visual", name: "Video 1", hidden: false, muted: false, locked: false, volume: 1, role: "standard", duck: false, clips }, { uid: "v2", kind: "visual", name: "Video 2", hidden: false, muted: false, locked: false, volume: 1, role: "standard", duck: false, clips: [] }, { uid: "a1", kind: "audio", name: "Audio 1", hidden: false, muted: false, locked: false, volume: 1, role: "standard", duck: false, clips: [] }],
 });
 const at = (value: TimelineContent, uid: string) => findClip(value, uid)!.clip;
 const noOverlap = (value: TimelineContent) => value.tracks.every(track => track.clips.every((item, index) => index === 0 || clipEnd(track.clips[index - 1]) <= item.start_ms));

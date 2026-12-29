@@ -2,7 +2,7 @@
 
 ## Status
 
-This document records the implemented Phase 1–6 foundation. Features not listed as implemented remain planned.
+This document records the implemented Phase 1–7 foundation. Features not listed as implemented remain planned.
 
 ## System shape
 
@@ -55,7 +55,7 @@ Phase 5 evaluated **MapLibre GL JS** (`maplibre-gl` 6.19.0, BSD-3-Clause), **Lea
 
 ### Media rendering
 
-FFmpeg runs locally for composition, audio mixing, subtitles, and export, and FFprobe inspects inputs and checks results. The implemented pipeline is described under [Phase 6 video production](#phase-6-video-production). Bearing and pitch, animated camera moves, and AI media generation are not implemented.
+FFmpeg runs locally for composition, audio mixing, subtitles, and export, and FFprobe inspects inputs and checks results. The implemented pipeline is described under [Phase 6 video production](#phase-6-video-production) and [Phase 7 advanced editing](#phase-7-advanced-editing). Bearing and pitch, animated camera moves, and AI media generation are not implemented.
 
 ## Security and operations
 
@@ -104,6 +104,32 @@ One render runs at a time, below normal priority, on a worker thread. FFmpeg alw
 **Transitions.** Clips on a track never overlap. A crossfade belongs to the later clip, and the earlier one is extended beneath it, holding its last video frame if necessary, so no clip moves when a transition changes.
 
 **Two previews.** The live preview composes the real files, stills, and subtitles in the webview. It can differ slightly in subtitle wrapping, stops at 100% volume, and cannot play every codec FFmpeg can. The exact preview uses the export pipeline at 480p.
+
+## Phase 7 advanced editing
+
+Phase 7 extends the Phase 6 timeline, saving, and render job. None of them was replaced.
+
+**Data model.** Migration `0011_advanced_editing` adds `effects` and `text_style` (JSON) to `timeline_clips`, `locked`, `volume`, `role`, and `duck` to `timeline_tracks`, and `chapters` to `production_timelines`. Existing rows get neutral values, so older timelines look and sound the same. A title is a clip of the new kind `text` on a visual track, so layering, fades, crossfades, hiding, and locking apply to it without special cases. Downgrading removes title clips, because Phase 6 cannot represent them.
+
+**One set of formulas, two implementations.** The renderer (`services/effects.py`, `services/titles.py`) and the live preview (`effects.ts`, `titles.ts`) must agree. Color and ducking values are fixed in `packages/contracts/clip-effects.json`, which both test suites read.
+
+| Effect | FFmpeg | Live preview |
+| --- | --- | --- |
+| Color | All controls become one 3×4 RGB matrix, applied as a `lut3d` table | The same matrix in an SVG `feColorMatrix` |
+| Still size and position | `scale`, `crop`, and `overlay` | CSS transform |
+| Zoom and pan | `perspective` with sub-pixel sampling on a canvas up to twice the output size, which avoids visible stepping | CSS transform |
+| Crossfade | Alpha fade | Opacity |
+| Dissolve | A fixed noise picture compared with a rising threshold makes the mask | Opacity equal to the average coverage, with a note |
+| Titles | libass on a transparent frame | CSS using each font's own line height, which `GET /fonts` reads from Windows |
+| Music lowering | A `volume` expression built from narration times | The same function on the playing element |
+
+libass output has premultiplied, squared transparency when drawn on an empty frame. Titles are therefore drawn once on black and once on white, and the exact transparency is computed from the difference.
+
+**Rendering.** The pipeline keeps its steps. Titles join maps and cards in step 2, effects are added to each clip's filters in step 3, and track volume and ducking to the mix in step 4. Chapters are written as MP4 metadata on final renders and checked in step 5. Color tables and filter graphs are files in the job's working folder, and user text still reaches FFmpeg only inside escaped ASS files. Long renders report which part is being rendered.
+
+**Editor structure.** `timelineModel.ts` holds basic edits and `editModel.ts` compound ones; both are pure functions that return new content. `useEditing.ts` turns them into commands shared by the toolbar, menus, and `shortcuts.ts`. Every edit passes through `useTimeline`, which keeps undo history and saves.
+
+**Track locks** are enforced by the model functions in the editor. The backend stores the flag but cannot tell a forbidden edit from a permitted one, because a timeline is saved as a whole document.
 
 ## Phase 2 implementation (local development)
 

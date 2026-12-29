@@ -4,6 +4,7 @@ A timeline is validated and frozen into a plan, its pictures are rendered in chu
 number of open inputs, and the chunks are joined while the audio is mixed in one pass. FFmpeg is always
 started with an argument list; user text only ever reaches it inside escaped subtitle files.
 """
+import hashlib
 import json
 import logging
 import math
@@ -22,8 +23,8 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import settings
 from app.db import session as db_session
 from app.models import GeoScene, Project, ProductionTimeline, RenderJob, TimelineClip
-from app.schemas.production import ExportSettings, RenderRequest, SubtitleStyle
-from app.services import graphics
+from app.schemas.production import Effects, ExportSettings, Placement, RenderRequest, SubtitleStyle, TextStyle
+from app.services import effects as fx, graphics, titles
 from app.services.media import (
     IMAGE_DEMUXERS, SAFE_INPUT, MediaError, asset_path, bind_to_backend_lifetime, find_tool, renders_dir, require_engine, require_free_space, run_tool,
 )
@@ -52,7 +53,7 @@ class Visual:
     length: int
     source: Path | None
     demuxer: str | None  # Set for single images.
-    still: str | None  # An ASS drawing for maps and title cards.
+    still: str | None  # An ASS drawing for maps, title cards, and text.
     source_in: float  # Seconds.
     media_seconds: float | None  # None for pictures that can be held indefinitely.
     fade_in: int
@@ -61,10 +62,26 @@ class Visual:
     tail: int  # Extra frames shown beneath the next clip's crossfade.
     cover: bool
     base: bool  # On the lowest track, so letterbox bars are opaque black.
+    effects: Effects = field(default_factory=Effects)
+    is_text: bool = False  # Drawn on a transparent frame.
 
     @property
     def end(self) -> int:
         return self.start + self.length + self.tail
+
+    @property
+    def dissolves(self) -> bool:
+        return self.crossfade > 0 and self.effects.transition == "dissolve"
+
+    @property
+    def resampled(self) -> bool:
+        """Drawn through the motion filters, which always return a whole frame. A dissolve mask needs one too."""
+        return fx.is_moving(self.effects) or (self.dissolves and self.effects.placement != Placement())
+
+    def still_size(self, plan: "Plan") -> tuple[int, int]:
+        """Drawings that will be enlarged are drawn larger, so they stay sharp."""
+        factor = fx.supersample(self.effects)
+        return fx.even(plan.width * factor), fx.even(plan.height * factor)
 
 
 @dataclass
@@ -76,6 +93,7 @@ class Sound:
     volume: float
     fade_in: float
     fade_out: float
+    duck: list[tuple[float, float]] = field(default_factory=list)  # When speech is heard, in timeline seconds.
 
 
 @dataclass
@@ -90,6 +108,7 @@ class Plan:
     sounds: list[Sound] = field(default_factory=list)
     cues: list[tuple[float, float, str]] = field(default_factory=list)
     subtitle_style: dict = field(default_factory=dict)
+    chapters: list[tuple[float, float, str]] = field(default_factory=list)  # Seconds in the rendered file.
 
     @property
     def frames(self) -> int:
@@ -133,6 +152,8 @@ def build_plan(timeline: ProductionTimeline, request: RenderRequest, db: Session
 
     maps = _load_maps(timeline.project_id, sources, db)
     base_track = next((track.uid for track, _ in shown if track.kind == "visual"), None)
+    speech: list[tuple[float, float]] = []
+    ducked: list[Sound] = []
     for track, clips in shown:
         for index, clip in enumerate(clips):
             following = clips[index + 1] if index + 1 < len(clips) else None
@@ -143,15 +164,32 @@ def build_plan(timeline: ProductionTimeline, request: RenderRequest, db: Session
                 plan.visuals.append(_visual(clip, tail_ms, track.uid == base_track, sources, maps, plan, frame))
             asset = sources.assets.get(clip.asset_id)
             audible = asset is not None and asset.has_audio and clip.kind in ("asset", "narration")
-            if track.kind != "subtitle" and audible and not clip.muted and not track.muted and clip.volume > 0:
+            if track.kind != "subtitle" and audible and not clip.muted and not track.muted and clip.volume * track.volume > 0:
                 # A crossfading video keeps its sound under the next clip only while it has media left.
                 spare = max(0, asset.duration_ms - clip.source_in_ms - clip.duration_ms)
                 tail_ms = min(tail_ms, spare)
-                plan.sounds.append(Sound(
-                    clip.start_ms / 1000, (clip.duration_ms + tail_ms) / 1000, asset_path(asset), clip.source_in_ms / 1000, clip.volume,
+                sound = Sound(
+                    clip.start_ms / 1000, (clip.duration_ms + tail_ms) / 1000, asset_path(asset), clip.source_in_ms / 1000, clip.volume * track.volume,
                     (clip.fade_in_ms or clip.crossfade_ms) / 1000, (tail_ms or clip.fade_out_ms) / 1000,
-                ))
+                )
+                plan.sounds.append(sound)
+                if clip.kind == "narration" or track.role == "narration":
+                    speech.append((sound.start, sound.start + sound.length))
+                elif track.duck:
+                    ducked.append(sound)
+    spans = fx.merge_spans(speech)
+    for sound in ducked:
+        sound.duck = [span for span in spans if span[0] - fx.DUCK_RAMP < sound.start + sound.length and span[1] + fx.DUCK_RAMP > sound.start]
+    if not preview:
+        plan.chapters = _chapters(timeline, plan.seconds)
     return plan
+
+
+def _chapters(timeline: ProductionTimeline, seconds: float) -> list[tuple[float, float, str]]:
+    marks = [(row["start_ms"] / 1000, row["title"]) for row in sorted(timeline.chapters or [], key=lambda row: row["start_ms"]) if row["start_ms"] / 1000 < seconds]
+    if marks and marks[0][0] > 0:
+        marks.insert(0, (0.0, timeline.name))  # Players expect the first chapter at the very beginning.
+    return [(start, marks[index + 1][0] if index + 1 < len(marks) else seconds, title) for index, (start, title) in enumerate(marks)]
 
 
 def _load_maps(project_id: int, sources: Sources, db: Session) -> dict[int, GeoScene]:
@@ -166,7 +204,7 @@ def _load_maps(project_id: int, sources: Sources, db: Session) -> dict[int, GeoS
 
 def _visual(clip: TimelineClip, tail_ms: int, base: bool, sources: Sources, maps: dict[int, GeoScene], plan: Plan, frame) -> Visual:
     start, end = frame(clip.start_ms), max(frame(clip.start_ms) + 1, frame(clip.start_ms + clip.duration_ms))
-    asset = sources.assets.get(clip.asset_id)
+    asset, effects = sources.assets.get(clip.asset_id), Effects(**(clip.effects or {}))
     path = demuxer = still = media_seconds = None
     source_in = 0.0
     if asset is not None:
@@ -176,13 +214,17 @@ def _visual(clip: TimelineClip, tail_ms: int, base: bool, sources: Sources, maps
         else:
             media_seconds = asset.duration_ms / 1000
             source_in = clip.source_in_ms / 1000
+    elif clip.kind == "text":
+        factor = fx.supersample(effects)
+        still = titles.text_ass(clip.text, TextStyle(**(clip.text_style or {})), fx.even(plan.width * factor), fx.even(plan.height * factor))
     else:
+        width, height = (fx.even(size * fx.supersample(effects)) for size in (plan.width, plan.height))
         geo = maps.get(clip.geo_scene_id) if clip.kind == "geo_scene" else None
         if clip.kind == "storyboard_scene":
             linked = sources.maps_by_scene.get(clip.storyboard_scene_id)
             geo = maps.get(linked.id) if linked else None
-        still = graphics.map_ass(geo, plan.width, plan.height) if geo else graphics.card_ass(sources.scenes[clip.storyboard_scene_id], plan.width, plan.height)
-    return Visual(start, end - start, path, demuxer, still, source_in, media_seconds, frame(clip.fade_in_ms), frame(clip.fade_out_ms), frame(clip.crossfade_ms), frame(tail_ms), clip.fit == "cover", base)
+        still = graphics.map_ass(geo, width, height) if geo else graphics.card_ass(sources.scenes[clip.storyboard_scene_id], width, height)
+    return Visual(start, end - start, path, demuxer, still, source_in, media_seconds, frame(clip.fade_in_ms), frame(clip.fade_out_ms), frame(clip.crossfade_ms), frame(tail_ms), clip.fit == "cover", base, effects, clip.kind == "text")
 
 
 def split_chunks(plan: Plan) -> list[tuple[int, int]]:
@@ -203,17 +245,48 @@ def split_chunks(plan: Plan) -> list[tuple[int, int]]:
 
 # ── FFmpeg commands ───────────────────────────────────────────────────────────
 
-def visual_command(plan: Plan, begin: int, end: int, stills: dict[int, Path], output: str) -> tuple[list[str], str, str | None]:
-    """Arguments, filter graph, and subtitle file content for one chunk."""
+def _shape_picture(clip: Visual, plan: Plan, files: dict[str, str]) -> tuple[list[str], str]:
+    """Filters that fit, grade, and place one picture, and where to lay it over the frame."""
+    effects, matrix = clip.effects, fx.colour_matrix(clip.effects)
+    factor = fx.supersample(effects) if clip.resampled else effects.placement.scale
+    width, height = fx.even(plan.width * factor), fx.even(plan.height * factor)
+    fit = f"scale={width}:{height}:force_original_aspect_ratio={'increase' if clip.cover else 'decrease'}:force_divisible_by=2"
+    to_video = "out_color_matrix=bt709:out_range=tv"
+    if matrix:
+        name = f"grade{hashlib.sha256(repr(matrix).encode()).hexdigest()[:12]}.cube"
+        files[name] = fx.cube(matrix)
+        chain = [fit, "setsar=1", "format=gbrap", f"lut3d=file={name}", f"scale={to_video}", "format=yuva420p"]
+    else:
+        chain = [f"{fit}:{to_video}", "setsar=1", "format=yuva420p"]
+    if clip.cover:
+        chain.append(f"crop={width}:{height}")
+    elif clip.base and not clip.is_text:
+        chain.append(f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black")
+    if effects.opacity < 1:
+        chain.append(f"lutyuv=a='val*{effects.opacity:.4f}'")
+    if clip.resampled:
+        margin = fx.MOTION_MARGIN
+        chain.append(f"pad={width + 2 * margin}:{height + 2 * margin}:(ow-iw)/2:(oh-ih)/2:color=black@0")
+        return chain, "x=0:y=0"
+    if clip.dissolves:
+        chain.append(f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0")
+    if factor > 1:
+        chain.append(fx.visible_crop(effects.placement, plan.width, plan.height))
+    return chain, fx.overlay_position(effects.placement, plan.width, plan.height)
+
+
+def visual_command(plan: Plan, begin: int, end: int, stills: dict[int, Path], output: str) -> tuple[list[str], dict[str, str]]:
+    """Arguments for one chunk, and the graph, subtitle, and colour files they refer to."""
     fps, width, height = plan.fps, plan.width, plan.height
     inputs: list[str] = []
+    files: dict[str, str] = {}
     graph = [f"color=c=black:s={width}x{height}:r={fps},trim=end_frame={end - begin},format=yuv420p,setsar=1[base0]"]
     layer = 0
     for index, clip in enumerate(plan.visuals):
         low, high = max(clip.start, begin), min(clip.end, end)
         if low >= high:
             continue
-        offset, count = low - clip.start, high - low
+        offset, count, source = low - clip.start, high - low, inputs.count("-i")
         chain: list[str] = []
         if clip.media_seconds is None:
             inputs += ["-f", clip.demuxer or "png_pipe", *SAFE_INPUT, "-i", str(clip.source or stills[index])]
@@ -228,34 +301,41 @@ def visual_command(plan: Plan, begin: int, end: int, stills: dict[int, Path], ou
             else:
                 inputs += ["-ss", f"{position:.4f}", "-t", f"{count / fps + 0.5:.4f}", *SAFE_INPUT, "-i", str(clip.source)]
                 chain += [f"fps={fps}:start_time=0"]
-        ratio = "increase" if clip.cover else "decrease"
-        chain += [f"scale={width}:{height}:force_original_aspect_ratio={ratio}:force_divisible_by=2:out_color_matrix=bt709:out_range=tv", "setsar=1", "format=yuva420p"]
-        if clip.cover:
-            chain.append(f"crop={width}:{height}")
-        elif clip.base:
-            chain.append(f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black")
+        shaping, place = _shape_picture(clip, plan, files)
+        chain += shaping
         chain += ["loop=loop=-1:size=1:start=0"] if hold else ["tpad=stop=-1:stop_mode=clone"]
         chain += [f"settb=1/{fps}", f"setpts=N+{offset}", f"trim=end_pts={offset + count}"]
+        if clip.resampled:
+            chain += fx.motion_filters(clip.effects, width, height, fx.supersample(clip.effects), offset, clip.length)
         opening = clip.fade_in or clip.crossfade
+        head = f"[{source}:v:0]"
         if opening and offset < opening:
-            chain.append(f"fade=t=in:st=0:d={opening / fps:.6f}:alpha=1")
+            if clip.dissolves:
+                noise = inputs.count("-i")
+                inputs += ["-f", "png_pipe", *SAFE_INPUT, "-i", str(graphics.noise_still(width, height))]
+                graph.append(f"{head}{','.join(chain)}[layer{layer}]")
+                graph += fx.dissolve_graph(f"layer{layer}", f"{noise}:v:0", width=width, height=height, fps=fps, offset=offset, count=count, opening=opening)
+                head, chain = f"[layer{layer}colour][layer{layer}mask]", ["alphamerge"]
+            else:
+                chain.append(f"fade=t=in:st=0:d={opening / fps:.6f}:alpha=1")
         if clip.fade_out and offset + count > clip.length - clip.fade_out:
             chain.append(f"fade=t=out:st={(clip.length - clip.fade_out) / fps:.6f}:d={clip.fade_out / fps:.6f}:alpha=1")
-        shift = clip.start - begin
-        chain.append(f"setpts=PTS{shift:+d}")
-        graph.append(f"[{layer}:v:0]{','.join(chain)}[clip{layer}]")
-        graph.append(f"[base{layer}][clip{layer}]overlay=x=(W-w)/2:y=(H-h)/2:eof_action=pass:repeatlast=0:format=yuv420[base{layer + 1}]")
+        chain.append(f"setpts=PTS{clip.start - begin:+d}")
+        graph.append(f"{head}{','.join(chain)}[clip{layer}]")
+        graph.append(f"[base{layer}][clip{layer}]overlay={place}:eof_action=pass:repeatlast=0:format=yuv420[base{layer + 1}]")
         layer += 1
 
     cues = [(start - begin * 1000 / fps, stop - begin * 1000 / fps, text) for start, stop, text in plan.cues if start * fps < end * 1000 and stop * fps > begin * 1000]
-    subtitles = graphics.subtitles_ass(cues, plan.subtitle_style, width, height) if cues else None
+    if cues:
+        files["subtitles.ass"] = graphics.subtitles_ass(cues, plan.subtitle_style, width, height)
     graph.append(f"[base{layer}]{'ass=filename=subtitles.ass,' if cues else ''}format=yuv420p[video]")
+    files["graph.txt"] = ";\n".join(graph)
     preset, crf = QUALITY[plan.quality]
     encode = [
         "-map", "[video]", "-frames:v", str(end - begin), "-r", str(fps), "-c:v", "libx264", "-preset", preset, "-crf", crf, "-profile:v", "high", "-pix_fmt", "yuv420p",
         "-g", str(fps * 2), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-video_track_timescale", "90000", output,
     ]
-    return [*inputs, "-/filter_complex", "graph.txt", *encode], ";\n".join(graph), subtitles
+    return [*inputs, "-/filter_complex", "graph.txt", *encode], files
 
 
 def audio_graph(plan: Plan, first_input: int) -> tuple[list[str], str]:
@@ -271,6 +351,8 @@ def audio_graph(plan: Plan, first_input: int) -> tuple[list[str], str]:
         offset, length, index = low - clip.start, high - low, len(labels)
         inputs += ["-ss", f"{clip.source_in + offset:.4f}", "-t", f"{length:.4f}", *SAFE_INPUT, "-i", str(clip.source)]
         chain = [f"aresample={SAMPLE_RATE}:async=1:first_pts=0", f"aformat=sample_fmts=fltp:sample_rates={SAMPLE_RATE}:channel_layouts=stereo", f"asetpts=PTS+{offset:.6f}/TB", f"volume={clip.volume:.3f}"]
+        if clip.duck:
+            chain.append(fx.duck_filter(clip.duck, clip.start))
         if clip.fade_in and offset < clip.fade_in:
             chain.append(f"afade=t=in:st=0:d={clip.fade_in:.6f}")
         if clip.fade_out:
@@ -283,9 +365,18 @@ def audio_graph(plan: Plan, first_input: int) -> tuple[list[str], str]:
     return inputs, ";\n".join(graph)
 
 
+def chapter_file(chapters: list[tuple[float, float, str]]) -> str:
+    """FFmpeg's metadata format, with user text escaped."""
+    def escape(text: str) -> str:
+        # FFmpeg reads a backslash at the end of a line as a continuation even when it is escaped.
+        text = " ".join(text.split()).rstrip("\\")
+        return "".join(f"\\{ch}" if ch in "=;#\\" else ch for ch in text)
+    return ";FFMETADATA1\n" + "".join(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={round(start * 1000)}\nEND={round(end * 1000)}\ntitle={escape(title)}\n" for start, end, title in chapters)
+
+
 def verify_output(path: Path, plan: Plan) -> dict:
     """Prove the finished file has the expected streams and still decodes at its end."""
-    result = run_tool("ffprobe", ["-v", "error", "-count_packets", "-show_format", "-show_streams", "-of", "json", str(path)], timeout=300)
+    result = run_tool("ffprobe", ["-v", "error", "-count_packets", "-show_format", "-show_streams", "-show_chapters", "-of", "json", str(path)], timeout=300)
     try:
         data = json.loads(result.stdout)
         video = next(s for s in data["streams"] if s["codec_type"] == "video")
@@ -297,12 +388,15 @@ def verify_output(path: Path, plan: Plan) -> dict:
     if not expected or frames != plan.frames or abs(seconds - plan.seconds) > 0.25:
         logger.error("Render verification failed: %s frames of %s, %.3fs of %.3fs", frames, plan.frames, seconds, plan.seconds)
         raise MediaError("invalid_output", "The rendered file did not match the timeline. Try rendering again.", 500)
+    if len(data.get("chapters", [])) != len(plan.chapters):
+        raise MediaError("invalid_output", "The rendered file is missing chapters. Try rendering again.", 500)
     ending = run_tool("ffmpeg", ["-v", "error", "-xerror", "-sseof", "-1", "-i", str(path), "-f", "null", "-"], timeout=120)
     if ending.returncode or ending.stderr.strip():
         raise MediaError("invalid_output", "The rendered file could not be played back. Try rendering again.", 500)
     return {
         "width": video["width"], "height": video["height"], "fps": plan.fps, "frames": frames, "duration_ms": round(seconds * 1000),
         "size_bytes": path.stat().st_size, "video_codec": "h264", "audio_codec": "aac",
+        **({"chapters": len(plan.chapters)} if plan.chapters else {}),
     }
 
 
@@ -424,23 +518,26 @@ def _render(run: _Run, plan: Plan, work: Path, final: Path) -> dict:
     for index, clip in enumerate(plan.visuals):
         run.check()
         if clip.still and clip.start < plan.last and clip.end > plan.first:
-            stills[index] = graphics.render_still(clip.still, plan.width, plan.height)
+            stills[index] = graphics.render_still(clip.still, *clip.still_size(plan), transparent=clip.is_text)
 
     chunks = split_chunks(plan)
     names = []
     for number, (begin, end) in enumerate(chunks):
         name = f"chunk{number:04d}.mp4"
-        args, graph, subtitles = visual_command(plan, begin, end, stills, name)
-        (work / "graph.txt").write_text(graph, encoding="utf-8")
-        if subtitles:
-            (work / "subtitles.ass").write_text(subtitles, encoding="utf-8")
+        args, files = visual_command(plan, begin, end, stills, name)
+        for file_name, content in files.items():
+            (work / file_name).write_text(content, encoding="utf-8")
+        stage = "Rendering video" if len(chunks) == 1 else f"Rendering video, part {number + 1} of {len(chunks)}"
         low, high = (5 + 80 * (edge - plan.first) / plan.frames for edge in (begin, end))
-        run.ffmpeg(args, work, (end - begin) / plan.fps, "Rendering video", low, high)
+        run.ffmpeg(args, work, (end - begin) / plan.fps, stage, low, high)
         names.append(name)
 
     (work / "chunks.txt").write_text("".join(f"file {name}\n" for name in names), encoding="ascii")
     inputs, graph = audio_graph(plan, first_input=1)
     (work / "graph.txt").write_text(graph, encoding="utf-8")
+    if plan.chapters:
+        (work / "chapters.txt").write_text(chapter_file(plan.chapters), encoding="utf-8", newline="\n")
+        inputs += ["-f", "ffmetadata", "-i", "chapters.txt", "-map_chapters", str(1 + inputs.count("-i"))]
     run.ffmpeg([
         "-f", "concat", "-i", "chunks.txt", *inputs, "-/filter_complex", "graph.txt", "-map", "0:v:0", "-map", "[audio]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart", "output.mp4",
@@ -581,4 +678,3 @@ def job_out(job: RenderJob) -> dict:
         "settings": job.settings, "output": job.output, "file_name": job.output_name, "available": job_file(job) is not None, "error": job.error, "diagnostics": job.diagnostics,
         "created_at": job.created_at, "finished_at": job.finished_at,
     }
-

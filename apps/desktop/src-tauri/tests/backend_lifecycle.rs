@@ -203,11 +203,17 @@ fn occupied_local_port_is_not_mistaken_for_the_backend() {
     let reservation = TcpListener::bind(("127.0.0.1", 0)).expect("allocate collision port");
     let port = reservation.local_addr().unwrap().port();
     let token = format!("collision-test-{}", std::process::id());
+    // Startup migrates the database before it binds the port, so never let it reach the real one.
+    let db = std::env::temp_dir().join(format!("geochronicle-collision-{}.db", std::process::id()));
     let mut child = Command::new(&python)
         .arg("run.py")
         .current_dir(&backend)
         .env("GEOCHRONICLE_AUTH_TOKEN", &token)
         .env("GEOCHRONICLE_PORT", port.to_string())
+        .env(
+            "GEOCHRONICLE_DATABASE_URL",
+            format!("sqlite:///{}", db.to_string_lossy().replace('\\', "/")),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -236,4 +242,5 @@ fn occupied_local_port_is_not_mistaken_for_the_backend() {
         .send();
     assert!(response.is_err() || !response.unwrap().status().is_success());
     drop(reservation);
+    let _ = std::fs::remove_file(db);
 }

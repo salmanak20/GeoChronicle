@@ -1,4 +1,4 @@
-"""Small deterministic media and output inspection for the Phase 6 tests. Everything is generated locally by FFmpeg."""
+"""Small deterministic media and output inspection for the production tests. Everything is generated locally by FFmpeg."""
 import re
 import subprocess
 import time
@@ -65,7 +65,7 @@ class Studio:
         return self.call("POST", "/timelines", 201, json={})
 
     def save(self, timeline: dict, status: int = 200, **clips_by_track) -> dict:
-        body = {key: timeline[key] for key in ("revision", "name", "subtitle_style", "export_settings", "tracks")}
+        body = {key: timeline[key] for key in ("revision", "name", "subtitle_style", "export_settings", "tracks", "chapters") if key in timeline}
         for track in body["tracks"]:
             if track["kind"] in clips_by_track:
                 track["clips"] = clips_by_track.pop(track["kind"])

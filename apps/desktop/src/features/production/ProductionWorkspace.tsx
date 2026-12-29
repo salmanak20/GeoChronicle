@@ -1,21 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Clip, EngineStatus, MediaAsset, ProductionSources, RenderJob, SourceScene, TimelineContent, TimelineSummary } from "../../types/production";
+import type { Clip, EngineStatus, FontFamily, MediaAsset, ProductionSources, RenderJob, SourceScene, TimelineContent, TimelineSummary } from "../../types/production";
 import type { Project } from "../../types/project";
 import { projectApi } from "../projects/projectApi";
+import { ChaptersPanel } from "./ChaptersPanel";
 import { createClock } from "./clock";
+import type { DragItem } from "./dragItem";
+import { insertMapSequence } from "./editModel";
+import { EffectsPanel } from "./EffectsPanel";
 import { Inspector } from "./Inspector";
 import { MediaLibrary } from "./MediaLibrary";
+import { MixerPanel } from "./MixerPanel";
 import { PreviewStage } from "./PreviewStage";
 import { errorText, formatTime, mediaUrl, productionApi } from "./productionApi";
 import { ProjectPicker } from "./ProjectPicker";
 import { isActive, RenderPanel } from "./RenderPanel";
+import { useShortcuts } from "./shortcuts";
 import { MapsPanel, StoryboardPanel, SubtitlePanel } from "./SourcePanels";
-import { assetClip, contentDuration, findClip, insertClips, insertCues, insertScenes, mapClip, narrationClip, trackEnd, trackFor } from "./timelineModel";
+import { assetClip, contentDuration, findClip, freeStart, insertClips, insertCues, insertScenes, mapClip, narrationClip, sceneClip, trackEnd, trackFor } from "./timelineModel";
 import { TimelineView } from "./TimelineView";
+import { TitlesPanel } from "./TitlePanels";
+import { textClip } from "./titles";
+import { useEditing } from "./useEditing";
 import { useTimeline } from "./useTimeline";
 import "./production.css";
 
-const TABS = ["Media", "Storyboard", "Maps", "Subtitles"] as const;
+const TABS = ["Media", "Storyboard", "Maps", "Titles", "Subtitles", "Audio", "Chapters"] as const, SIDES = ["Clip", "Effects", "Export"] as const;
 const PREVIEW_MS = 10_000;
 const SAVE_LABELS = { saved: "All changes saved", dirty: "Unsaved changes", saving: "Saving…", error: "Not saved" };
 type Props = { projectId?: number; render: RenderJob | null; onRender: (job: RenderJob) => void; onSelectProject: (project: Project) => void; onBack: () => void };
@@ -29,8 +38,8 @@ function Editor({ projectId, render, onRender, onBack }: { projectId: number; re
   const timeline = useTimeline(projectId), { content, commit, save, open } = timeline;
   const [clock] = useState(createClock);
   const [project, setProject] = useState<Project | null>(null), [phase, setPhase] = useState<"loading" | "ready" | "error">("loading"), [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
-  const [assets, setAssets] = useState<MediaAsset[]>([]), [sources, setSources] = useState<ProductionSources>({ storyboards: [], geo_scenes: [] }), [timelines, setTimelines] = useState<TimelineSummary[]>([]), [engine, setEngine] = useState<EngineStatus | null>(null), [renders, setRenders] = useState<RenderJob[]>([]);
-  const [tab, setTab] = useState<(typeof TABS)[number]>("Media"), [side, setSide] = useState<"Clip" | "Export">("Clip"), [selected, setSelected] = useState<string | null>(null), [draft, setDraft] = useState<TimelineContent | null>(null), [viewing, setViewing] = useState<RenderJob | null>(null);
+  const [assets, setAssets] = useState<MediaAsset[]>([]), [sources, setSources] = useState<ProductionSources>({ storyboards: [], geo_scenes: [] }), [timelines, setTimelines] = useState<TimelineSummary[]>([]), [engine, setEngine] = useState<EngineStatus | null>(null), [renders, setRenders] = useState<RenderJob[]>([]), [fonts, setFonts] = useState<FontFamily[]>([]);
+  const [tab, setTab] = useState<(typeof TABS)[number]>("Media"), [side, setSide] = useState<(typeof SIDES)[number]>("Clip"), [selected, setSelected] = useState<string | null>(null), [draft, setDraft] = useState<TimelineContent | null>(null), [viewing, setViewing] = useState<RenderJob | null>(null);
   const [version] = useState(() => Date.now()), previewJob = useRef<number | null>(null);
   const assetMap = useMemo(() => new Map(assets.map(asset => [asset.id, asset])), [assets]);
   const active = render?.project_id === projectId && isActive(render) ? render : null;
@@ -47,7 +56,7 @@ function Editor({ projectId, render, onRender, onBack }: { projectId: number; re
     } catch (reason) { setNotice({ text: errorText(reason), error: true }); setPhase("error"); }
   }, [projectId, open, onRender]);
   const checkEngine = useCallback(() => { productionApi.engine(projectId).then(setEngine).catch(reason => setEngine({ available: false, version: null, missing: [], message: errorText(reason) })); }, [projectId]);
-  useEffect(() => { void load(); checkEngine(); }, [load, checkEngine]);
+  useEffect(() => { void load(); checkEngine(); productionApi.fonts(projectId).then(rows => setFonts(rows ?? [])).catch(() => { /* Titles still work with the font they have. */ }); }, [load, checkEngine, projectId]);
   useEffect(() => () => clock.pause(), [clock]);
   const duration = content ? contentDuration(content) : 0;
   useEffect(() => clock.setDuration(duration), [clock, duration]);
@@ -59,18 +68,9 @@ function Editor({ projectId, render, onRender, onBack }: { projectId: number; re
     if (previewJob.current === render.id) { previewJob.current = null; if (render.status === "completed") { clock.pause(); setViewing(render); } else if (render.status === "failed") setNotice({ text: render.error ?? "The preview could not be rendered.", error: true }); }
   }, [render?.id, render?.status, projectId, clock]);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLElement && event.target.closest("input,textarea,select")) return;
-      const key = event.key.toLowerCase(), undo = event.ctrlKey && key === "z" && !event.shiftKey, redo = event.ctrlKey && (key === "y" || (key === "z" && event.shiftKey));
-      if (undo || redo) { event.preventDefault(); if (undo) timeline.undo(); else timeline.redo(); }
-      if (event.key === " " && !(event.target instanceof HTMLElement && event.target.closest("button,summary,video,audio"))) { event.preventDefault(); if (clock.playing()) clock.pause(); else clock.play(); }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [clock, timeline.undo, timeline.redo]);
-
-  const select = (uid: string | null) => { setSelected(uid); if (uid) setSide("Clip"); };
+  const select = (uid: string | null) => { setSelected(uid); if (uid) setSide(current => current === "Export" ? "Clip" : current); };
+  const editing = useEditing({ content, assets: assetMap, clock, selected, commit, select });
+  useShortcuts({ clock, editing, fps: content?.export_settings.fps ?? 30, duration, undo: timeline.undo, redo: timeline.redo, save: () => void save(), enabled: phase === "ready" && content !== null && !viewing });
   const attempt = async (task: () => Promise<void>) => { setNotice(null); try { await task(); } catch (reason) { setNotice({ text: errorText(reason), error: true }); } };
   const createTimeline = () => attempt(async () => {
     if (!await save()) return;
@@ -85,11 +85,13 @@ function Editor({ projectId, render, onRender, onBack }: { projectId: number; re
   }); };
   const reload = () => attempt(async () => { if (timeline.id !== null) open(await productionApi.timeline(projectId, timeline.id)); });
 
+  /** The selected picture track, unless it holds titles, which belong above the pictures. */
+  const pictureTrack = () => { const found = content && findClip(content, selected); return found && found.clip.kind !== "text" ? found.track.uid : null; };
   /** Pictures go after the last one; sounds start at the playhead. */
-  const place = (kind: "visual" | "audio", clips: Clip[], at?: number) => {
+  const place = (kind: "visual" | "audio", clips: Clip[], role?: "narration") => {
     if (!content) return;
-    const [next, uid] = trackFor(content, kind, findClip(content, selected)?.track.uid), track = next.tracks.find(item => item.uid === uid)!;
-    commit(insertClips(next, uid, clips, at ?? (kind === "visual" ? trackEnd(track) : Math.round(clock.time()))));
+    const [next, uid] = trackFor(content, kind, pictureTrack(), role), track = next.tracks.find(item => item.uid === uid)!;
+    commit(insertClips(next, uid, clips, kind === "visual" ? trackEnd(track) : Math.round(clock.time())));
     if (clips[0]) select(clips[0].uid);
   };
   const importCues = (asset: MediaAsset) => attempt(async () => {
@@ -101,7 +103,14 @@ function Editor({ projectId, render, onRender, onBack }: { projectId: number; re
     setNotice({ text: `${result.added} subtitle ${result.added === 1 ? "entry" : "entries"} added.${skipped ? ` ${skipped} skipped because they overlap existing subtitles.` : ""}${adjusted ? ` ${adjusted} overlapping ${adjusted === 1 ? "entry was" : "entries were"} adjusted.` : ""}` });
   });
   const addAsset = (asset: MediaAsset) => { if (asset.kind === "subtitle") void importCues(asset); else place(asset.kind === "audio" ? "audio" : "visual", [assetClip(asset)]); };
-  const addScenes = (scenes: SourceScene[], narration: boolean) => { if (content) commit(insertScenes(content, scenes, { visualTrack: findClip(content, selected)?.track.uid, narration })); };
+  const addScenes = (scenes: SourceScene[], narration: boolean) => { if (content) commit(insertScenes(content, scenes, { visualTrack: pictureTrack(), narration })); };
+  /** Dropped material goes to the free place closest to the pointer. */
+  const dropItem = (item: DragItem, trackUid: string, time: number) => {
+    const track = content?.tracks.find(row => row.uid === trackUid);
+    if (!content || !track) return;
+    const clip = item.type === "asset" ? assetClip(item.asset) : item.type === "scene" ? sceneClip(item.scene) : item.type === "map" ? mapClip(item.map) : textClip(item.preset);
+    commit(insertClips(content, trackUid, [clip], freeStart(track, time, clip.duration_ms))); select(clip.uid);
+  };
 
   const start = async (preview: boolean) => {
     if (timeline.id === null) return;
@@ -123,26 +132,30 @@ function Editor({ projectId, render, onRender, onBack }: { projectId: number; re
     {notice && <div className={notice.error ? "inline-error" : "content-success"} role={notice.error ? "alert" : "status"}><span>{notice.text}</span><button className="secondary-button" onClick={() => setNotice(null)}>Dismiss</button></div>}
     {timeline.state === "error" && <div className="inline-error" role="alert"><span>Changes not saved: {timeline.error}</span><span className="notice-actions"><button className="secondary-button" onClick={() => void save()}>Try again</button><button className="secondary-button" onClick={() => void reload()}>Discard and reload</button></span></div>}
 
-    {!content ? <div className="projects-empty"><h2>Start a production timeline</h2><p>Arrange media, storyboard scenes, maps, narration, and subtitles, then render them as a video.</p><button className="primary-button" onClick={() => void createTimeline()}>Create timeline</button></div> : <>
+    {!content ? <div className="projects-empty"><h2>Start a production timeline</h2><p>Arrange media, storyboard scenes, maps, titles, narration, and music, then render them as a video.</p><button className="primary-button" onClick={() => void createTimeline()}>Create timeline</button></div> : <>
       <div className="production-grid">
         <aside className="production-panel"><nav className="panel-tabs" aria-label="Timeline material">{TABS.map(item => <button key={item} className={tab === item ? "selected" : ""} aria-pressed={tab === item} onClick={() => setTab(item)}>{item}</button>)}</nav><div className="panel-body">
           {tab === "Media" && <MediaLibrary projectId={projectId} assets={assets} state="ready" onReload={() => void load()} onAdd={addAsset} onImported={added => setAssets(rows => [...[...added].reverse(), ...rows])} beforeRemove={save} onRemoved={async asset => { setAssets(rows => rows.filter(row => row.id !== asset.id)); await reload(); }} />}
-          {tab === "Storyboard" && <StoryboardPanel projectId={projectId} sources={sources} version={version} onAddScenes={addScenes} onAddNarration={scene => place("audio", scene.narration.map(item => narrationClip(scene, item)))} />}
-          {tab === "Maps" && <MapsPanel projectId={projectId} sources={sources} version={version} onAdd={map => place("visual", [mapClip(map)])} />}
+          {tab === "Storyboard" && <StoryboardPanel projectId={projectId} sources={sources} version={version} onAddScenes={addScenes} onAddNarration={scene => place("audio", scene.narration.map(item => narrationClip(scene, item)), "narration")} />}
+          {tab === "Maps" && <MapsPanel projectId={projectId} sources={sources} version={version} onAdd={map => place("visual", [mapClip(map)])} onAddSequence={(maps, options) => commit(insertMapSequence(content, maps, { ...options, visualTrack: pictureTrack() }))} onLabel={name => editing.title("location", clock.time(), name)} />}
+          {tab === "Titles" && <TitlesPanel onAdd={preset => editing.title(preset)} />}
+          {tab === "Audio" && <MixerPanel content={content} onCommit={commit} />}
+          {tab === "Chapters" && <ChaptersPanel clock={clock} content={content} onCommit={commit} onSelectClip={select} />}
           {tab === "Subtitles" && <SubtitlePanel clock={clock} content={content} assets={assetMap} selected={selected} onCommit={commit} onSelect={setSelected} onImport={asset => void importCues(asset)} />}
         </div></aside>
         <div className="production-center">
           {viewing ? <div className="stage-column"><div className="stage-frame"><video className="render-player" controls autoPlay src={mediaUrl(projectId, "render", viewing.id, viewing.finished_at ?? 0)} aria-label="Rendered video" /></div><div className="transport"><span>{viewing.kind === "preview" ? `Exact preview from ${formatTime(viewing.settings.start_ms, true)}` : viewing.settings.timeline_name}</span><button className="secondary-button" onClick={() => setViewing(null)}>Back to editing</button></div></div>
-            : <PreviewStage clock={clock} content={draft ?? content} assets={assetMap} projectId={projectId} aspectRatio={project?.aspect_ratio ?? "16:9"} version={version} />}
+            : <PreviewStage clock={clock} content={draft ?? content} assets={assetMap} projectId={projectId} aspectRatio={project?.aspect_ratio ?? "16:9"} version={version} fonts={fonts} />}
           <div className="edit-bar"><button className="secondary-button" onClick={timeline.undo} disabled={!timeline.canUndo}>Undo</button><button className="secondary-button" onClick={timeline.redo} disabled={!timeline.canRedo}>Redo</button><button className="secondary-button" onClick={() => void save()} disabled={timeline.state === "saved" || timeline.state === "saving"}>Save</button><span className={`save-state ${timeline.state}`} role="status">{SAVE_LABELS[timeline.state]}</span>
             <button className="secondary-button push" disabled={!duration || errors > 0 || Boolean(active) || engine?.available !== true} title="Render the next 10 seconds with FFmpeg" onClick={() => void attempt(() => start(true))}>{active?.kind === "preview" ? `Preview ${Math.round(active.progress)}%` : "Exact preview"}</button></div>
         </div>
-        <aside className="production-panel"><nav className="panel-tabs" aria-label="Settings">{(["Clip", "Export"] as const).map(item => <button key={item} className={side === item ? "selected" : ""} aria-pressed={side === item} onClick={() => setSide(item)}>{item}{item === "Export" && errors > 0 && <i className="issue-dot" title={`${errors} to fix`} />}</button>)}</nav><div className="panel-body">
-          {side === "Clip" ? <Inspector content={content} assets={assetMap} issues={timeline.issues} selected={selected} onCommit={commit} onSelect={select} />
+        <aside className="production-panel"><nav className="panel-tabs" aria-label="Settings">{SIDES.map(item => <button key={item} className={side === item ? "selected" : ""} aria-pressed={side === item} onClick={() => setSide(item)}>{item}{item === "Export" && errors > 0 && <i className="issue-dot" title={`${errors} to fix`} />}</button>)}</nav><div className="panel-body">
+          {side === "Clip" ? <Inspector content={content} assets={assetMap} issues={timeline.issues} fonts={fonts} selected={selected} onCommit={commit} onSelect={select} />
+            : side === "Effects" ? editing.found?.track.kind === "visual" ? <fieldset className="plain" disabled={editing.locked}><EffectsPanel clip={editing.found.clip} copied={editing.copied} onCopy={editing.setCopied} onApplyColor={() => editing.applyColor(editing.found!.clip.effects)} onChange={(effects, merge) => editing.setEffects(editing.found!.clip.uid, effects, merge)} /></fieldset> : <div className="inspector-empty"><h2>Effects</h2><p>Select a picture, map, or title on the timeline to change its size, movement, and colors.</p></div>
             : <RenderPanel projectId={projectId} engine={engine} settings={content.export_settings} issues={timeline.issues} renders={renders} active={active} hasTimeline={duration > 0} onSettings={export_settings => commit({ ...content, export_settings })} onRender={() => start(false)} onCancelled={job => { onRender(job); }} onSelectClip={select} onView={job => { clock.pause(); setViewing(job); }} onDeleted={job => { setRenders(rows => rows.filter(row => row.id !== job.id)); if (viewing?.id === job.id) setViewing(null); }} onRetryEngine={checkEngine} />}
         </div></aside>
       </div>
-      <TimelineView clock={clock} content={draft ?? content} assets={assetMap} issues={timeline.issues} projectId={projectId} version={version} selected={selected} onSelect={select} onDraft={setDraft} onCommit={next => { setDraft(null); commit(next); }} />
+      <TimelineView clock={clock} content={draft ?? content} assets={assetMap} issues={timeline.issues} projectId={projectId} version={version} selected={selected} editing={editing} onSelect={select} onDraft={setDraft} onDropItem={dropItem} onCommit={next => { setDraft(null); commit(next); }} />
     </>}
   </section>;
 }

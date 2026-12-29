@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { MediaAsset } from "../../types/production";
 import type { Project } from "../../types/project";
 import { errorText, formatSize, formatTime, mediaUrl, productionApi } from "./productionApi";
+import { draggable } from "./dragItem";
 import { ProjectPicker } from "./ProjectPicker";
 import "./production.css";
 
@@ -45,7 +46,7 @@ export function MediaLibrary({ projectId, assets, state, onReload, onAdd, onImpo
     {state === "error" && <div className="production-note error" role="alert">Media could not be loaded. <button className="secondary-button" onClick={onReload}>Retry</button></div>}
     {state === "ready" && !assets.length && <p className="field-hint">No media in this project yet.</p>}
     <ul className="asset-list">{assets.map(asset => <li key={asset.id} className={asset.available ? "" : "unavailable"}>
-      <div className="asset-row">
+      <div className="asset-row" {...(onAdd && asset.available && asset.kind !== "subtitle" ? draggable({ type: "asset", asset }) : {})}>
         <button className="asset-thumb" onClick={() => setOpen(open === asset.id ? null : asset.id)} disabled={!asset.available || asset.kind === "subtitle"} aria-expanded={open === asset.id} aria-label={`Preview ${asset.name}`}>{asset.has_thumbnail ? <img src={mediaUrl(projectId, "thumbnail", asset.id)} alt="" /> : <span>{asset.kind === "subtitle" ? "SRT" : "—"}</span>}</button>
         <div className="asset-info"><strong title={asset.name} dir="auto">{asset.name}</strong><small>{asset.available ? describeAsset(asset) : "File missing. Remove it and import it again."}</small></div>
       </div>

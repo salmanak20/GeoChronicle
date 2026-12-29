@@ -63,7 +63,7 @@ function App() {
       {page === "Media Library" && <MediaLibraryPage key={projectId ?? "choose-project"} projectId={projectId} onSelectProject={openPageForProject("Media Library")} onBack={openProjects} />}
       {page === "Settings" && <Settings backend={backend} refresh={refreshBackend} retry={retryBackend} />}
       {page !== "Dashboard" && page !== "Projects" && page !== "Settings" && page !== "Content Studio" && page !== "Geographic Workspace" && page !== "Create Video" && page !== "Media Library" && <Placeholder page={page} onBack={() => goToPage("Dashboard")} />}
-      <footer className="app-footer"><span><BrandMark /> GeoChronicle <i /> Local project workspace</span><span>PHASE 6 <b>·</b> VIDEO PRODUCTION</span></footer>
+      <footer className="app-footer"><span><BrandMark /> GeoChronicle <i /> Local project workspace</span><span>PHASE 7 <b>·</b> ADVANCED EDITING</span></footer>
       {renders.finished && <div className={`render-toast ${renders.finished.status}`} role="status"><span>{renders.finished.status === "completed" ? `“${renders.finished.settings.timeline_name}” has finished rendering.` : `“${renders.finished.settings.timeline_name}” could not be rendered.`}</span><button className="secondary-button" onClick={() => { setProjectId(renders.finished!.project_id); setPage("Create Video"); renders.dismiss(); }}>Open</button><button className="secondary-button" onClick={renders.dismiss}>Dismiss</button></div>}
     </main>
   </div>;

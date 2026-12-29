@@ -349,3 +349,80 @@ Not repeated natively, but covered by automated tests: attaching a narration rec
 ### Roadmap
 
 Not started: AI image, video, and speech generation; animated map cameras; timeline templates; and packaging the backend with the app.
+
+## Phase 7 — Advanced Editing and Visual Effects (2026-12-29)
+
+**Status: PASS.** Built on `main` on top of `a17e2f0`, without changing earlier commits. The design is in [ARCHITECTURE.md](ARCHITECTURE.md#phase-7-advanced-editing), and usage is in the [video editing guide](docs/VIDEO-EDITING.md).
+
+### Findings
+
+- The Phase 6 timeline, save format, and render job could all be extended, so nothing was rebuilt.
+- FFmpeg's `zoompan` filter moves in whole pixels and visibly shakes on slow zooms. Movement uses `perspective`, which samples between pixels.
+- libass returns premultiplied colors with squared transparency on an empty frame: a 50% box came out at 25%. Titles are drawn on black and on white, and their transparency is computed from the difference.
+- Tauri's file-drop handling blocks HTML drag and drop in WebView2, so it is switched off for the window. Files were never imported by dropping them.
+- **A test changed the local database.** `occupied_local_port_is_not_mistaken_for_the_backend` started the backend without a test database, so `cargo test` applied migration `0011` to `%LOCALAPPDATA%\GeoChronicle\geochronicle.db`. The upgrade only adds columns with neutral values, an integrity check passed, and the database held no timelines. The test now uses a temporary database, and the file's checksum was the same before and after a full run. A Phase 6 build will not open that database unless it is downgraded to `0010_video_production`.
+
+### Changes
+
+- Migration `0011_advanced_editing`: columns for effects, titles, track mixing, locks, and chapters.
+- Backend: `effects.py`, `titles.py`, and `fonts.py`; the render plan and filter graphs extended for effects, dissolves, titles, track volume, ducking, and chapters; `GET /fonts`.
+- Desktop: typed structures for the new fields and the `production_fonts` command.
+- Interface: split, duplicate, reorder, close gap, grid snapping, locks, drag and drop, context menus, shortcuts, and frame stepping; Effects, Titles, Audio, and Chapters panels; map sequences and place labels.
+- The trailing blank lines in `services/render.py` and `services/timeline.py` were removed.
+
+### Automated checks
+
+- Backend: 154 passed (32 new), run as four parallel groups, with the existing Starlette deprecation warning. The new render tests check pixels, loudness, letter positions, and chapters in real FFmpeg output.
+- Frontend `npm test`: 125 passed (58 new). Type check and production build passed, with the existing bundle-size warning. `npm audit`: 0 vulnerabilities.
+- Rust: `cargo fmt -- --check` and `cargo check` passed; 37 unit tests (1 new) and 2 lifecycle tests passed.
+- `npm run tauri build -- --no-bundle`: passed. Installers were not built.
+- Migration `0011` was upgraded, downgraded, and upgraded again; `alembic check` is clean.
+
+### Native walkthrough
+
+Run in the release `geochronicle.exe` with mouse and keyboard input sent to its WebView2 window, on a scratch database that the Phase 6 code had created and filled.
+
+| Step | Result |
+| --- | --- |
+| Open a Phase 6 timeline | Pass; all clips, transitions, and subtitles kept |
+| Split, close gap, undo, move to another track | Pass |
+| Drag media to the timeline | Pass; refused on a video track, accepted on an audio track |
+| Right-click menu, separate sound from picture | Pass |
+| Zoom, pan, looks, dissolve | Pass |
+| Five kinds of titles, a place label, and an Urdu chapter name | Pass |
+| Narration and music tracks | Pass; live music level fell from 0.45 to 0.11 as narration began |
+| Lock a track, then try to delete from it | Pass; nothing changed |
+| Map sequence with labels | Pass; exported with grain dissolves |
+| Exact preview, export, cancel | Pass; no partial files or FFmpeg process left after cancelling |
+| Restart and restore | Pass |
+| Light theme, other pages | Pass |
+
+FFprobe reported H.264 1280×720 at 30 fps, 420 frames, 14.0 seconds, AAC audio, and both chapters. The music was 12 dB quieter under the narration and back to its level afterwards.
+
+Six moments of the live preview were compared with the same frames of the export. Four were almost identical (SSIM 0.97–0.98). The fifth was inside a dissolve, where the preview shows a fade by design. The sixth was a generated video without color information, whose colors differed slightly while its layout matched.
+
+Two problems found in the walkthrough were fixed: a new title was invisible because the playhead stood at the start of its fade, and extra title tracks all had the same name.
+
+Not checked natively: dragging with a physical mouse, since input was sent by automation; long timelines with many effects; and projects in other aspect ratios.
+
+### Known limitations
+
+- The live preview shows a dissolve as a fade, stops at 100% volume, and may wrap text slightly differently.
+- Videos that do not state their color space can look slightly different in the preview and the export. This was already so in Phase 6.
+- Each clip has one movement from a start to an end. Splitting a clip with a smooth movement keeps its position but eases each part separately.
+- Effects apply to one clip at a time, and only one clip can be selected.
+- Track locks are enforced by the editor, not by the API.
+- Copied effects and undo history last until the workspace is closed.
+- Media files cannot be dropped from Windows Explorer; use **Import media**.
+- The Phase 6 limits on speech, subtitle style, map bearing and pitch, and packaging still apply.
+
+### Technical debt
+
+- The effect and title formulas exist in Python and TypeScript. The shared contract covers color and ducking; title layout is tested on each side and was compared by eye and SSIM, not by an automated cross-check.
+- Zoom and pan are rendered on an enlarged canvas, which is slower than a still picture.
+- The frontend is one 732 kB bundle; loading the workspaces separately would shorten startup.
+- `production.css` covers the whole workspace and could be split by panel.
+
+### Roadmap
+
+Not started: AI image, video, and speech generation; animated map cameras; timeline templates; and packaging the backend with the app.

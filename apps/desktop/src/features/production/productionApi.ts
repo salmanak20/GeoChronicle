@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Cue, EngineStatus, ImportResult, MediaAsset, ProductionSources, RenderJob, Timeline, TimelineContent, TimelineSummary } from "../../types/production";
+import type { Cue, EngineStatus, FontFamily, ImportResult, MediaAsset, ProductionSources, RenderJob, Timeline, TimelineContent, TimelineSummary } from "../../types/production";
 
 export const productionApi = {
   engine: (projectId: number) => invoke<EngineStatus>("production_engine_status", { projectId }),
+  fonts: (projectId: number) => invoke<FontFamily[]>("production_fonts", { projectId }),
   sources: (projectId: number) => invoke<ProductionSources>("production_sources", { projectId }),
   assets: (projectId: number) => invoke<MediaAsset[]>("list_media_assets", { projectId }),
   importAssets: (projectId: number) => invoke<ImportResult>("import_media_assets", { projectId }),

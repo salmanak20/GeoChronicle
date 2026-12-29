@@ -28,7 +28,7 @@ These rules apply to the implemented Phase 1–4 foundation and later phases. Th
 - Keep backend authentication tokens in Rust and the child process environment. Do not pass them to React, include them in status/error payloads, or log them.
 - On desktop exit, request token-authenticated shutdown, wait a bounded interval for the exact owned child, then force-terminate and reap only that child. Make shutdown idempotent.
 - Model startup, readiness, shutdown, crash, error, and retry transitions explicitly. UI status must come from Tauri IPC and contain safe messages only.
-- Run Alembic migrations at backend startup. Tests should use isolated temporary databases and should include real process integration where the lifecycle crosses process boundaries.
+- Run Alembic migrations at backend startup. Tests must use isolated temporary databases, set through `GEOCHRONICLE_DATABASE_URL` for any test that starts the real backend, because startup migrates whatever database it opens. They should include real process integration where the lifecycle crosses process boundaries.
 - Never edit persisted schema outside an Alembic migration. Preserve existing Phase 2 rows and verify both migration directions on disposable test databases.
 - Route project API calls through typed Tauri IPC; React must never receive the backend token or choose an arbitrary backend URL.
 - Do not claim test coverage for untested paths.
@@ -52,12 +52,16 @@ These rules apply to the implemented Phase 1–4 foundation and later phases. Th
 - Treat SQLite databases as persistent user data. Repair historical schema drift only with forward migrations that preserve existing rows and use safe defaults for newly required values.
 - Do not describe Phase 5 as complete until region editing, full resource CRUD, layer ordering and locking, storyboard association, and the native acceptance walkthrough have each been verified.
 
-### Video production (Phase 6)
+### Video production (Phases 6 and 7)
 
 - Start FFmpeg only through `services/media.py` and `services/render.py`, with argument lists. Put user text in ASS files through `ass_text`, never in a filter string.
 - Never store, log, or return a user's original file path. Delete only files inside the managed media folder.
 - Draw anything that appears in both the editor and the video through `services/graphics.py`, so the two match.
 - Mark a render complete only after `verify_output` has checked the file.
+- Change an effect in `services/effects.py` and `effects.ts` together, and add its values to `packages/contracts/clip-effects.json`. The same applies to title layout in `services/titles.py` and `titles.ts`.
+- Write timeline edits as pure functions in `timelineModel.ts` or `editModel.ts` that return the content unchanged for a locked track, and add them to the lock test.
+- If the live preview can only approximate something, say so on screen.
+- Keep `dragDropEnabled` off in `tauri.conf.json`: Tauri's own file-drop handling blocks dragging inside the page.
 - Do not use Tauri's dialog plugin: it replaces `window.confirm` with an asynchronous version, so existing delete confirmations would no longer wait for an answer. File dialogs use `rfd` from Rust.
 
 - Never hardcode API keys, tokens, passwords, or private certificates. Never commit `.env` files or credentials.

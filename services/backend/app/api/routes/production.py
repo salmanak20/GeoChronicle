@@ -1,4 +1,4 @@
-"""Phase 6 video production API. Every route is scoped to one project."""
+"""Video production API. Every route is scoped to one project."""
 from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -12,7 +12,7 @@ from app.api.routes.health import authorize
 from app.db.session import get_session
 from app.models import GeoScene, MediaAsset, ProductionTimeline, Project, RenderJob, ScriptDocument, Storyboard, StoryboardScene, TimelineClip, TimelineTrack
 from app.schemas.production import AssetImport, ExportSettings, RenderRequest, SubtitleStyle, TimelineCreate, TimelineSave
-from app.services import graphics, media, render, timeline as timelines
+from app.services import fonts, graphics, media, render, timeline as timelines
 from app.services.media import MediaError
 
 MAX_ASSETS = 1000
@@ -64,6 +64,12 @@ def _owned(model, row_id: int, project_id: int, label: str, db: Session):
 @router.get("/engine")
 def engine(project: Project = Depends(require_project)) -> dict:
     return media.engine_status()
+
+
+@router.get("/fonts")
+def list_fonts(project: Project = Depends(require_project)) -> list[dict]:
+    """Fonts that titles can use, with the line height the live preview needs to match FFmpeg."""
+    return [{"name": name, "line_height": line_height} for name, line_height in fonts.installed().items()]
 
 
 @router.get("/sources")

@@ -1,4 +1,4 @@
-//! Phase 6 video production commands.
+//! Video production commands (Phases 6 and 7).
 //!
 //! File paths stay on this side of the IPC boundary: the web view can ask for a file dialog, but it can
 //! neither name a file to import nor learn where a file is stored.
@@ -15,10 +15,64 @@ const IMPORT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// Media is streamed to the web view in slices so a long video is never held in memory.
 const MAX_SLICE: u64 = 4 * 1024 * 1024;
 const MAX_CLIPS_PER_TRACK: usize = 2_000;
+const MAX_CHAPTERS: usize = 200;
 const MEDIA_EXTENSIONS: [&str; 23] = [
     "png", "jpg", "jpeg", "webp", "mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv", "mpg", "mpeg",
     "ts", "mp3", "wav", "aac", "m4a", "flac", "ogg", "opus", "wma", "srt",
 ];
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacementInput {
+    scale: f64,
+    x: f64,
+    y: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectsInput {
+    placement: PlacementInput,
+    move_to: Option<PlacementInput>,
+    easing: String,
+    opacity: f64,
+    brightness: i64,
+    contrast: i64,
+    saturation: i64,
+    temperature: i64,
+    look: String,
+    transition: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryInput {
+    start: i64,
+    end: i64,
+    from_year: i64,
+    to_year: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextStyleInput {
+    preset: String,
+    font: String,
+    size: i64,
+    detail_size: i64,
+    color: String,
+    bold: bool,
+    italic: bool,
+    align: String,
+    anchor: String,
+    x: f64,
+    y: f64,
+    width: i64,
+    background: String,
+    background_color: String,
+    background_opacity: f64,
+    history: Option<HistoryInput>,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +94,8 @@ pub struct ClipInput {
     fade_out_ms: i64,
     crossfade_ms: i64,
     fit: String,
+    effects: EffectsInput,
+    text_style: Option<TextStyleInput>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,7 +106,19 @@ pub struct TrackInput {
     name: String,
     hidden: bool,
     muted: bool,
+    locked: bool,
+    volume: f64,
+    role: String,
+    duck: bool,
     clips: Vec<ClipInput>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChapterInput {
+    uid: String,
+    title: String,
+    start_ms: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,6 +147,7 @@ pub struct TimelineInput {
     subtitle_style: SubtitleStyleInput,
     export_settings: ExportSettingsInput,
     tracks: Vec<TrackInput>,
+    chapters: Vec<ChapterInput>,
 }
 
 fn timeline_error(timeline: &TimelineInput) -> Option<&'static str> {
@@ -91,6 +160,23 @@ fn timeline_error(timeline: &TimelineInput) -> Option<&'static str> {
         .any(|track| track.clips.len() > MAX_CLIPS_PER_TRACK)
     {
         return Some("A track can hold at most 2,000 clips");
+    }
+    if timeline.chapters.len() > MAX_CHAPTERS {
+        return Some("A timeline can hold at most 200 chapters");
+    }
+    if timeline
+        .chapters
+        .iter()
+        .any(|chapter| chapter.start_ms < 0 || chapter.title.trim().is_empty())
+    {
+        return Some("A chapter needs a title and a position on the timeline");
+    }
+    if timeline
+        .tracks
+        .iter()
+        .any(|track| !(0.0..=2.0).contains(&track.volume))
+    {
+        return Some("A track has an invalid volume");
     }
     let bad_timing = |clip: &ClipInput| {
         clip.start_ms < 0
@@ -128,6 +214,11 @@ type Manager<'a> = tauri::State<'a, BackendManager>;
 #[tauri::command(async)]
 pub fn production_engine_status(manager: Manager, project_id: i64) -> Result<Value, String> {
     get(&manager, project_id, "/engine")
+}
+
+#[tauri::command(async)]
+pub fn production_fonts(manager: Manager, project_id: i64) -> Result<Value, String> {
+    get(&manager, project_id, "/fonts")
 }
 
 #[tauri::command(async)]
@@ -578,13 +669,17 @@ mod tests {
             "revision": 1, "name": "Main",
             "subtitle_style": {"font_size": 48, "color": "#ffffff", "background": "box", "background_color": "#000000", "position": "bottom"},
             "export_settings": {"resolution": "720p", "fps": 25, "quality": "draft"},
-            "tracks": [{"uid": "visual-main", "kind": "visual", "name": "V1", "hidden": false, "muted": false, "clips": [clip]}]
+            "tracks": [{"uid": "visual-main", "kind": "visual", "name": "V1", "hidden": false, "muted": false, "locked": true, "volume": 0.5, "role": "standard", "duck": false, "clips": [clip]}],
+            "chapters": [{"uid": "chapter-1", "title": "Origins", "start_ms": 0}]
         }))
     }
 
     fn clip() -> Value {
         json!({"uid": "clip-0001", "kind": "asset", "asset_id": 1, "storyboard_scene_id": null, "geo_scene_id": null, "narration_segment_id": null, "label": "", "text": "",
-            "start_ms": 0, "duration_ms": 100, "source_in_ms": 0, "volume": 1.0, "muted": false, "fade_in_ms": 0, "fade_out_ms": 0, "crossfade_ms": 0, "fit": "contain"})
+            "start_ms": 0, "duration_ms": 100, "source_in_ms": 0, "volume": 1.0, "muted": false, "fade_in_ms": 0, "fade_out_ms": 0, "crossfade_ms": 0, "fit": "contain",
+            "effects": {"placement": {"scale": 1.5, "x": 0.0, "y": -10.0}, "move_to": {"scale": 1.0, "x": 0.0, "y": 0.0}, "easing": "smooth", "opacity": 1.0,
+                "brightness": 0, "contrast": 0, "saturation": 0, "temperature": 0, "look": "none", "transition": "crossfade"},
+            "text_style": null})
     }
 
     #[test]
@@ -607,6 +702,29 @@ mod tests {
         let mut unknown = clip();
         unknown["path"] = json!("C:/secret");
         assert!(timeline(unknown).is_err());
+        let mut hidden = clip();
+        hidden["effects"]["filter"] = json!("movie=C:/secret");
+        assert!(timeline(hidden).is_err());
+    }
+
+    #[test]
+    fn titles_chapters_and_track_volumes_are_checked() {
+        let mut title = clip();
+        title["kind"] = json!("text");
+        title["text_style"] = json!({"preset": "history", "font": "Georgia", "size": 48, "detail_size": 60, "color": "#ffffff", "bold": false, "italic": true, "align": "center",
+            "anchor": "bottom", "x": 50.0, "y": 80.0, "width": 80, "background": "none", "background_color": "#c4a568", "background_opacity": 0.7,
+            "history": {"start": -500, "end": 500, "from_year": -44, "to_year": 14}});
+        let mut valid = timeline(title.clone()).unwrap();
+        assert_eq!(timeline_error(&valid), None);
+        assert_eq!(
+            serde_json::to_value(&valid).unwrap()["tracks"][0]["clips"][0],
+            title
+        );
+        valid.tracks[0].volume = f64::NAN;
+        assert!(timeline_error(&valid).is_some());
+        valid.tracks[0].volume = 1.0;
+        valid.chapters[0].title = " ".into();
+        assert!(timeline_error(&valid).is_some());
     }
 
     #[test]

@@ -1868,6 +1868,7 @@ pub fn run() {
             update_geo_layer,
             delete_geo_layer,
             production::production_engine_status,
+            production::production_fonts,
             production::production_sources,
             production::list_media_assets,
             production::import_media_assets,

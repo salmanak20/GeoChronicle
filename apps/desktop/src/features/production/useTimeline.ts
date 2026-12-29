@@ -5,7 +5,7 @@ import { errorText, productionApi } from "./productionApi";
 const AUTOSAVE_MS = 700, HISTORY = 100;
 export type SaveState = "saved" | "dirty" | "saving" | "error";
 
-const contentOf = (row: Timeline): TimelineContent => ({ name: row.name, subtitle_style: row.subtitle_style, export_settings: row.export_settings, tracks: row.tracks });
+const contentOf = (row: Timeline): TimelineContent => ({ name: row.name, subtitle_style: row.subtitle_style, export_settings: row.export_settings, tracks: row.tracks, chapters: row.chapters });
 
 /** One open timeline: edits, undo history, and saving. Saves run one at a time and never drop later edits. */
 export function useTimeline(projectId: number) {

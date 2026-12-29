@@ -1,4 +1,4 @@
-"""Phase 6 production models: managed media, timelines, and render jobs."""
+"""Production models: managed media, timelines, and render jobs (Phase 6), with effects, text, and chapters (Phase 7)."""
 from datetime import datetime
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, JSON, String, Text, func
@@ -34,6 +34,7 @@ class ProductionTimeline(Base):
     revision: Mapped[int] = mapped_column(nullable=False, default=1)
     subtitle_style: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     export_settings: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    chapters: Mapped[list | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -49,13 +50,18 @@ class TimelineTrack(Base):
     position: Mapped[int] = mapped_column(nullable=False)
     hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     muted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    volume: Mapped[float] = mapped_column(Float(), nullable=False, default=1.0, server_default="1")
+    # A narration track lowers every track that has "duck" set while it is heard.
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="standard", server_default="standard")
+    duck: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
 
 class TimelineClip(Base):
     __tablename__ = "timeline_clips"
     __table_args__ = (
         ForeignKeyConstraint(["timeline_id", "track_uid"], ["timeline_tracks.timeline_id", "timeline_tracks.uid"], ondelete="CASCADE", name="fk_timeline_clips_track"),
-        CheckConstraint("kind IN ('asset','storyboard_scene','geo_scene','narration','subtitle')", name="ck_timeline_clips_kind"),
+        CheckConstraint("kind IN ('asset','storyboard_scene','geo_scene','narration','subtitle','text')", name="ck_timeline_clips_kind"),
         CheckConstraint("start_ms >= 0 AND duration_ms > 0 AND source_in_ms >= 0", name="ck_timeline_clips_timing"),
     )
     timeline_id: Mapped[int] = mapped_column(primary_key=True)
@@ -78,6 +84,9 @@ class TimelineClip(Base):
     fade_out_ms: Mapped[int] = mapped_column(nullable=False, default=0)
     crossfade_ms: Mapped[int] = mapped_column(nullable=False, default=0)
     fit: Mapped[str] = mapped_column(String(12), nullable=False, default="contain")
+    # Null means no effects, which is how every Phase 6 clip reads.
+    effects: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    text_style: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 class RenderJob(Base):

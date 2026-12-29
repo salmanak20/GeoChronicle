@@ -1,8 +1,8 @@
 # GeoChronicle
 
-GeoChronicle is a local-first Windows desktop application for researching and developing geopolitical and historical documentary videos. Phase 4 adds source-grounded AI research, human-reviewed claims, versioned scripts, storyboards, and narration planning. Phase 5 adds offline maps, and Phase 6 adds a production timeline and local video rendering. AI image, video, and speech generation are later work.
+GeoChronicle is a local-first Windows desktop application for researching and developing geopolitical and historical documentary videos. Phase 4 adds source-grounded AI research, human-reviewed claims, versioned scripts, storyboards, and narration planning. Phase 5 adds offline maps, Phase 6 adds a production timeline and local video rendering, and Phase 7 adds advanced editing: effects, titles, audio mixing, and chapters. AI image, video, and speech generation are later work.
 
-**Current status:** Phases 1–6 are implemented. Phase 6 acceptance passed on 2026-12-29, including a native walkthrough from importing media to a verified MP4. Results and known limitations are in the [development log](DEVELOPMENT-LOG.md).
+**Current status:** Phases 1–7 are implemented. Phase 7 was verified on 2026-12-29, including a native walkthrough of the editor and frame-by-frame checks of the exported video. Results and known limitations are in the [development log](DEVELOPMENT-LOG.md).
 
 ## Planned technology stack
 
@@ -68,6 +68,7 @@ The desktop shell dependencies are declared in `apps/desktop/package.json` and l
 ## Documentation
 
 - [Architecture](ARCHITECTURE.md)
+- [Video editing guide](docs/VIDEO-EDITING.md)
 - [Development guidelines](DEVELOPMENT-GUIDELINES.md)
 - [Development log and environment audit](DEVELOPMENT-LOG.md)
 - [Example local configuration](.env.example)
@@ -76,7 +77,7 @@ The desktop shell dependencies are declared in `apps/desktop/package.json` and l
 
 ## Desktop shell
 
-The current app provides a data-backed dashboard and project workflows (create, browse, search, filter, sort, paginate, view, edit, and delete), plus the Phase 4 Content Studio. Create Video and Media Library are the Phase 6 production workspace. Templates remains an explicitly labeled placeholder. Native app development requires the Tauri Windows prerequisites listed above.
+The current app provides a data-backed dashboard and project workflows (create, browse, search, filter, sort, paginate, view, edit, and delete), plus the Phase 4 Content Studio. Create Video and Media Library are the production workspace. Templates remains an explicitly labeled placeholder. Native app development requires the Tauri Windows prerequisites listed above.
 
 ## Phase 4: research and content intelligence
 
@@ -113,6 +114,19 @@ Requirements and storage:
 - Media and renders are stored in a `media` folder beside the database, by default `%LOCALAPPDATA%\GeoChronicle\media`. Set `GEOCHRONICLE_MEDIA_DIR` to use another drive.
 
 Speech is not generated. A narration clip keeps its text and is silent until a recording is attached to it. Design details are in [Architecture](ARCHITECTURE.md#phase-6-video-production), routes and limits in [backend setup](services/backend/README.md), and results in the [development log](DEVELOPMENT-LOG.md).
+
+## Phase 7: advanced editing
+
+Existing timelines open unchanged, with these additions:
+
+- **Timeline:** split, duplicate, reorder, close gaps, snap to a grid, lock and reorder tracks, drag material in from the panels, right-click menus, and keyboard shortcuts.
+- **Effects:** zoom, pan, size, position, opacity, brightness, contrast, saturation, temperature, five color looks, and a dissolve transition.
+- **Titles:** opening titles, headings, lower thirds, location and date labels, captions, and a historical timeline, in any installed font.
+- **Audio:** track volumes, narration and music tracks, and music that is lowered automatically under narration.
+- **Maps and structure:** labelled map sequences with blended transitions, and chapters that are written into the exported MP4.
+- **Preview:** frame stepping and live preview of effects, titles, and the audio mix.
+
+The [video editing guide](docs/VIDEO-EDITING.md) explains each of these and what the live preview can and cannot show.
 
 ## Phase 2 backend foundation
 

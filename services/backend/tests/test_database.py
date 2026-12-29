@@ -50,7 +50,7 @@ def test_storyboard_scene_section_key_repair_migration(tmp_path, monkeypatch):
         assert "approved" in section_columns
         assert connection.execute(text("SELECT content, approved FROM script_sections WHERE id = 1")).one() == ("Preserved script", 0)
         assert connection.execute(text("SELECT script_id, schema_version, title, description FROM storyboards WHERE id = 1")).one() == (1, "1.1", None, None)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0010_video_production"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0011_advanced_editing"
 
     command.downgrade(config, "0008_script_section_approval")
     with engine.connect() as connection:

@@ -30,7 +30,7 @@ export function RenderPanel({ projectId, engine, settings, issues, renders, acti
     <h3>Renders</h3>
     {!renders.length && <p className="field-hint">Finished videos appear here.</p>}
     <ul className="render-list">{renders.filter(job => !isActive(job)).map(job => <li key={job.id} className={job.status}>
-      <div><strong>{job.kind === "preview" ? "Preview" : job.settings.timeline_name} · {STATUS[job.status]}</strong><small>{job.settings.width}×{job.settings.height} · {job.settings.fps} fps · {formatTime(job.output?.duration_ms ?? job.settings.duration_ms, true)}{job.output ? ` · ${formatSize(job.output.size_bytes)}` : ""}</small></div>
+      <div><strong>{job.kind === "preview" ? "Preview" : job.settings.timeline_name} · {STATUS[job.status]}</strong><small>{job.settings.width}×{job.settings.height} · {job.settings.fps} fps · {formatTime(job.output?.duration_ms ?? job.settings.duration_ms, true)}{job.output ? ` · ${formatSize(job.output.size_bytes)}` : ""}{job.output?.chapters ? ` · ${job.output.chapters} chapters` : ""}</small></div>
       {job.error && <p className="production-note error">{job.error}</p>}
       {job.diagnostics && <details><summary>Technical details</summary><pre>{job.diagnostics}</pre></details>}
       {job.status === "completed" && !job.available && <p className="production-note error">The video file is missing.</p>}
