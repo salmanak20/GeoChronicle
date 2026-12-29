@@ -1,8 +1,8 @@
 # GeoChronicle
 
-GeoChronicle is a local-first Windows desktop application for researching and developing geopolitical and historical documentary videos. Phase 4 adds source-grounded AI research, human-reviewed claims, versioned scripts, storyboards, and narration planning. Maps, media generation, and final video rendering are later work.
+GeoChronicle is a local-first Windows desktop application for researching and developing geopolitical and historical documentary videos. Phase 4 adds source-grounded AI research, human-reviewed claims, versioned scripts, storyboards, and narration planning. Phase 5 adds offline maps, and Phase 6 adds a production timeline and local video rendering. AI image, video, and speech generation are later work.
 
-**Current status:** Phases 1–5 are implemented and Phase 5 acceptance passed on 2026-12-29, including manual storyboards and linking or unlinking map scenes across application restarts. Results and known limitations are in the [development log](DEVELOPMENT-LOG.md).
+**Current status:** Phases 1–6 are implemented. Phase 6 acceptance passed on 2026-12-29, including a native walkthrough from importing media to a verified MP4. Results and known limitations are in the [development log](DEVELOPMENT-LOG.md).
 
 ## Planned technology stack
 
@@ -76,7 +76,7 @@ The desktop shell dependencies are declared in `apps/desktop/package.json` and l
 
 ## Desktop shell
 
-The current app provides a data-backed dashboard and project workflows (create, browse, search, filter, sort, paginate, view, edit, and delete), plus the Phase 4 Content Studio. Create Video, Media Library, and Templates remain explicitly labeled placeholders. Native app development requires the Tauri Windows prerequisites listed above.
+The current app provides a data-backed dashboard and project workflows (create, browse, search, filter, sort, paginate, view, edit, and delete), plus the Phase 4 Content Studio. Create Video and Media Library are the Phase 6 production workspace. Templates remains an explicitly labeled placeholder. Native app development requires the Tauri Windows prerequisites listed above.
 
 ## Phase 4: research and content intelligence
 
@@ -94,6 +94,25 @@ Geographic records are project-scoped through authenticated Rust IPC and persist
 
 Tavily search and OpenAI-compatible JSON generation are optional adapters. Configure provider IDs/endpoints/model in the app or `.env`; install secrets with `keyring set GeoChronicle tavily` and `keyring set GeoChronicle openai`. Without credentials, local review/editing workflows remain available. See [backend setup](services/backend/README.md). Migration `0003_content_intelligence` adds the new tables while preserving existing projects. The Python backend is not bundled into a release executable.
 
+
+## Phase 6: video production
+
+**Create Video** turns a project's media, storyboard scenes, and maps into an MP4 file. Rendering runs locally through FFmpeg.
+
+1. Choose a project and create a timeline.
+2. **Media:** import images (PNG, JPG, WebP), video (MP4, MOV, MKV, WebM and others), audio (MP3, WAV, AAC and others), and SRT subtitles. Files are copied into managed storage; originals are never changed or deleted.
+3. **Storyboard** and **Maps:** add one scene, a whole storyboard in order, prepared narration, or a map. Clips point back to these records and never modify them.
+4. Arrange clips on the timeline: drag to move, drag an edge to trim, or type exact values under **Clip**. Tracks can be added, renamed, hidden, muted, and removed. Edits save automatically and can be undone.
+5. Set transitions (cut, crossfade, fade in, fade out), volume, audio fades, and subtitle text and style.
+6. **Play** shows a live approximation of the timeline. **Exact preview** renders the next 10 seconds with the export pipeline.
+7. **Export:** choose 720p or 1080p, 24, 25, or 30 fps, and a quality, then **Render video**. Progress is shown, the render can be cancelled, and a notice appears on any page when it ends.
+
+Requirements and storage:
+
+- FFmpeg and FFprobe must be on `PATH`, installed through WinGet, or in the folder named by `GEOCHRONICLE_FFMPEG_DIR`. FFmpeg needs libx264, AAC, and libass. The app reports what is missing.
+- Media and renders are stored in a `media` folder beside the database, by default `%LOCALAPPDATA%\GeoChronicle\media`. Set `GEOCHRONICLE_MEDIA_DIR` to use another drive.
+
+Speech is not generated. A narration clip keeps its text and is silent until a recording is attached to it. Design details are in [Architecture](ARCHITECTURE.md#phase-6-video-production), routes and limits in [backend setup](services/backend/README.md), and results in the [development log](DEVELOPMENT-LOG.md).
 
 ## Phase 2 backend foundation
 

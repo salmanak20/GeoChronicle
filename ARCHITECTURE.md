@@ -2,7 +2,7 @@
 
 ## Status
 
-This document records the implemented Phase 1–4 foundation. Features not listed as implemented remain planned.
+This document records the implemented Phase 1–6 foundation. Features not listed as implemented remain planned.
 
 ## System shape
 
@@ -27,11 +27,11 @@ The service is local-only: it binds to loopback and uses a per-launch secret for
 - Store only references and metadata in SQLite when large binary files belong in the project directory. Resolve and validate paths at the backend boundary.
 - Keep user data local by default. Any future sync or upload behavior must be an explicit product feature.
 
-Project catalog metadata, research sessions/sources/claims, fact-check suggestions, versioned scripts, storyboards, and narration segments are stored in SQLite. Project assets and generated media files are not implemented in this phase.
+Project catalog metadata, research sessions/sources/claims, fact-check suggestions, versioned scripts, storyboards, and narration segments are stored in SQLite. Phase 6 adds media assets, production timelines, and render jobs; the files themselves live in the managed media folder.
 
 ## Background jobs and recovery
 
-Long-running generation and rendering operations will run as persistent backend jobs instead of blocking API requests. Persist job type, state, progress, timestamps, safe error details, and recovery information. On restart, reconcile interrupted work and resume or mark it failed according to the operation's idempotency and available checkpoints. Send progress over WebSockets while keeping SQLite as the source of truth.
+Long-running generation and rendering operations will run as persistent backend jobs instead of blocking API requests. Persist job type, state, progress, timestamps, safe error details, and recovery information. On restart, reconcile interrupted work and resume or mark it failed according to the operation's idempotency and available checkpoints. Send progress over WebSockets while keeping SQLite as the source of truth. Phase 6 renders are such jobs, with two simplifications: the desktop polls for progress twice a second, and an interrupted render is marked failed rather than resumed.
 
 ## AI provider adapters
 
@@ -53,11 +53,9 @@ Phase 5 evaluated **MapLibre GL JS** (`maplibre-gl` 6.19.0, BSD-3-Clause), **Lea
   4. **Explicit lifecycle cleanup:** Map instances and layer groups are torn down deterministically (`map.remove()`) on scene switches and component unmount to prevent listener/DOM leaks.
 - **Trade-offs & online/offline boundaries:** Leaflet is a 2D map engine and does not natively render 3D `bearing` rotation or `pitch` tilt. `GeoScene` still validates and persists `bearing` (`-180` to `180`) and `pitch` (`0` to `85`) for camera metadata and future rendering phases (such as MapLibre GL or FFmpeg scene composition in later milestones). Online raster tile layers are strictly optional/opt-in (off by default); when an optional tile URL fails or the app is offline, the workspace surfaces a clear status notice and falls back to the local Natural Earth vector base map.
 
-### Media rendering (planned)
+### Media rendering
 
-The backend will coordinate scene and narration assets and invoke FFmpeg locally for composition, audio mixing, subtitle integration, and export. Use FFprobe to inspect inputs and validate completed outputs. Invoke media tools with argument arrays (not interpolated shell commands), validate paths and options, capture progress, and surface actionable errors without logging sensitive data.
-
-Map capture, scene timing, codecs, export presets, and video rendering pipelines belong to later media-focused milestones. No FFmpeg renderer or video export pipeline exists yet.
+FFmpeg runs locally for composition, audio mixing, subtitles, and export, and FFprobe inspects inputs and checks results. The implemented pipeline is described under [Phase 6 video production](#phase-6-video-production). Bearing and pitch, animated camera moves, and AI media generation are not implemented.
 
 ## Security and operations
 
@@ -85,6 +83,28 @@ Route editing supports ordered `[longitude, latitude]` draft points, map-click a
 
 Storyboards can be written by hand as well as generated. Every storyboard still belongs to a script, which is what ties it to a project: `POST /api/v1/projects/{project_id}/storyboards` uses the requested script, otherwise the project's most recently updated one, and otherwise creates a script whose sections are all blank. It never contacts an AI provider. Storyboard updates and scene creation require a `project_id` that owns the storyboard and return 404 otherwise; the desktop also sends it when editing a scene. Migration `0009_storyboard_details` adds nullable `title` and `description` columns to `storyboards`; generated storyboards leave them empty and appear by number.
 
+## Phase 6 video production
+
+**Data model.** Migration `0010_video_production` adds five tables and changes no existing one: `media_assets`, `production_timelines`, `timeline_tracks`, `timeline_clips`, and `render_jobs`. All belong to a project and are deleted with it. A clip refers to a media asset, storyboard scene, geographic scene, or narration segment. If that source is deleted, the reference becomes null and the timeline reports it instead of losing the clip. Times are whole milliseconds.
+
+**Saving.** A timeline is saved as one document with the revision it was based on; a stale revision is refused with 409. Structural faults (overlapping clips, clips on the wrong kind of track, another project's records) are rejected. Editing problems, such as a missing file or a gap before a crossfade, are saved and returned as `issues`; errors among them block rendering.
+
+**Media storage.** Imports are probed by FFprobe, copied under a generated name to `media/projects/{id}/assets`, and given a thumbnail or waveform. The database holds only the generated name, never the original path. Allowed file formats and protocols are fixed, so a playlist or a disguised file cannot make FFmpeg open other files or the network. Removing an asset deletes only the managed copy. Rust opens the native file dialogs, and the webview loads media through the read-only `gcmedia` protocol, which accepts numeric IDs and forwards authenticated requests; local paths are not exposed to React.
+
+**Rendering pipeline** (`services/render.py`):
+
+1. Check FFmpeg, free disk space, and the timeline's issues, then freeze the timeline into a plan. Later edits do not affect a running render.
+2. Draw maps, title cards, and subtitles as ASS files through libass. The same stills are shown in the editor.
+3. Render pictures in chunks of at most eight inputs. Chunks are cut at clip edges and never inside a crossfade, which keeps memory bounded on long timelines.
+4. Join the chunks without re-encoding while mixing all audio in one pass (48 kHz stereo AAC with a limiter).
+5. Verify codec, size, exact frame count, duration, and that the last second decodes. Only then is the file moved to `renders` and the job marked complete.
+
+One render runs at a time, below normal priority, on a worker thread. FFmpeg always receives an argument list, never a shell command, and user text reaches it only inside escaped ASS files. Cancelling stops FFmpeg and removes the working folder. A render that stops making progress for 300 seconds is failed. FFmpeg is tied to the backend with a Windows job object, so it cannot outlive a crash; jobs interrupted that way are marked failed at the next start.
+
+**Transitions.** Clips on a track never overlap. A crossfade belongs to the later clip, and the earlier one is extended beneath it, holding its last video frame if necessary, so no clip moves when a transition changes.
+
+**Two previews.** The live preview composes the real files, stills, and subtitles in the webview. It can differ slightly in subtitle wrapping, stops at 100% volume, and cannot play every codec FFmpeg can. The exact preview uses the export pipeline at 480p.
+
 ## Phase 2 implementation (local development)
 
 The current development build implements the Tauri 2 + React shell and a local FastAPI health service. Rust owns the spawned Python `Child`, loopback port, and per-launch random token. The port is selected by binding `127.0.0.1:0` and reading the assigned port. Windows socket-handle transfer to Uvicorn is not used: the listener is released before Python binds, so a short allocation race remains. To contain it, startup retries up to four times when the exact launched child exits before authenticated readiness; startup never treats an unauthenticated listener as the backend. Retry exhaustion moves lifecycle state to Error with a non-sensitive message.
@@ -101,6 +121,6 @@ Backend startup configures SQLite at `%LOCALAPPDATA%/GeoChronicle/geochronicle.d
 
 The backend owns project validation, persistence, filtering, sorting, and aggregate statistics. Alembic revision `0002_project_management` adds optional production settings (`target_duration_seconds`, `aspect_ratio`, `language`, `visual_style`), a topic index, and a valid-status constraint while retaining the integer project IDs from Phase 2. Project request/response schemas validate bounded text, language tags, aspect ratios, durations, and four lifecycle statuses. API routes require the existing per-launch authentication.
 
-Rust provides fixed-origin typed commands for create/list/get/update/delete/statistics. A tri-state patch type distinguishes an omitted field from an explicit null for nullable values. React accesses the service only through these commands. Dashboard statistics and recent projects are loaded from SQLite; Projects supports browse, search, status filtering, sorting, pagination, details, edits, and a delete confirmation. Create Video, Media Library, and Templates remain placeholders.
+Rust provides fixed-origin typed commands for create/list/get/update/delete/statistics. A tri-state patch type distinguishes an omitted field from an explicit null for nullable values. React accesses the service only through these commands. Dashboard statistics and recent projects are loaded from SQLite; Projects supports browse, search, status filtering, sorting, pagination, details, edits, and a delete confirmation. Templates remains a placeholder; Create Video and Media Library were added in Phase 6.
 
 The desktop release is still unbundled: `npm run tauri build -- --no-bundle` validates the Windows executable but does not package/install the Python runtime or backend. No AI, map, generated asset, audio/video, or rendering workflow is part of Phase 3.

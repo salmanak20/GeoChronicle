@@ -4,6 +4,9 @@ import { Dashboard } from "./features/dashboard/Dashboard";
 import { ProjectWorkspace } from "./features/projects/ProjectWorkspace";
 import { ContentWorkspace } from "./features/content/ContentWorkspace";
 import { GeoWorkspace } from "./features/geo/GeoWorkspace";
+import { ProductionWorkspace } from "./features/production/ProductionWorkspace";
+import { MediaLibraryPage } from "./features/production/MediaLibrary";
+import { useRenderWatcher } from "./features/production/useRenderWatcher";
 import type { Project } from "./types/project";
 import "./App.css";
 
@@ -30,6 +33,7 @@ function App() {
   const [projectId, setProjectId] = useState<number | undefined>();
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [revision, setRevision] = useState(0);
+  const renders = useRenderWatcher();
   const refreshBackend = () => invoke<BackendStatus>("backend_status").then(setBackend).catch(() => setBackend({ state: "error", database_ready: false, error: "Backend status unavailable" }));
   const retryBackend = () => { setBackend({ state: "starting", database_ready: false, error: null }); void invoke<BackendStatus>("retry_backend").then(setBackend).catch(error => setBackend({ state: "error", database_ready: false, error: typeof error === "string" ? error : "Backend could not start" })); };
   useEffect(() => { void refreshBackend(); const timer = window.setInterval(() => void refreshBackend(), 5000); return () => window.clearInterval(timer); }, []);
@@ -38,6 +42,8 @@ function App() {
   const openProjects = () => { setPage("Projects"); setProjectMode("list"); setProjectId(undefined); };
   const openProject = (project: Project) => { setPage("Projects"); setProjectMode("list"); setProjectId(project.id); };
   const openContentForProject = (project: Project) => { setProjectId(project.id); setPage("Content Studio"); };
+  const openPageForProject = (next: Page) => (project: Project) => { setProjectId(project.id); setPage(next); };
+  const backToProject = () => projectId ? openProject({ id: projectId } as Project) : openProjects();
   const goToPage = (next: Page) => { setPage(next); if (next === "Projects") { setProjectMode("list"); setProjectId(undefined); } };
 
   return <div className={`app-shell${theme === "light" ? " light-theme" : ""}`}>
@@ -53,9 +59,12 @@ function App() {
       {page === "Projects" && <ProjectWorkspace key={`${projectMode}:${projectId ?? "none"}`} initialView={projectMode} initialProjectId={projectId} onDataChanged={() => setRevision(value => value + 1)} onOpenContent={openContentForProject} />}
       {page === "Content Studio" && <ContentWorkspace key={projectId ?? "choose-project"} projectId={projectId} onSelectProject={openContentForProject} onBack={() => projectId ? openProject({ id: projectId } as Project) : openProjects()} />}
       {page === "Geographic Workspace" && <GeoWorkspace key={projectId ?? "choose-project"} projectId={projectId} onBack={openProjects} />}
+      {page === "Create Video" && <ProductionWorkspace key={projectId ?? "choose-project"} projectId={projectId} render={renders.job} onRender={renders.watch} onSelectProject={openPageForProject("Create Video")} onBack={backToProject} />}
+      {page === "Media Library" && <MediaLibraryPage key={projectId ?? "choose-project"} projectId={projectId} onSelectProject={openPageForProject("Media Library")} onBack={openProjects} />}
       {page === "Settings" && <Settings backend={backend} refresh={refreshBackend} retry={retryBackend} />}
-      {page !== "Dashboard" && page !== "Projects" && page !== "Settings" && page !== "Content Studio" && page !== "Geographic Workspace" && <Placeholder page={page} onBack={() => goToPage("Dashboard")} onCreate={openNewProject} />}
-      <footer className="app-footer"><span><BrandMark /> GeoChronicle <i /> Local project workspace</span><span>PHASE 5 <b>·</b> GEOGRAPHIC VISUALIZATION</span></footer>
+      {page !== "Dashboard" && page !== "Projects" && page !== "Settings" && page !== "Content Studio" && page !== "Geographic Workspace" && page !== "Create Video" && page !== "Media Library" && <Placeholder page={page} onBack={() => goToPage("Dashboard")} />}
+      <footer className="app-footer"><span><BrandMark /> GeoChronicle <i /> Local project workspace</span><span>PHASE 6 <b>·</b> VIDEO PRODUCTION</span></footer>
+      {renders.finished && <div className={`render-toast ${renders.finished.status}`} role="status"><span>{renders.finished.status === "completed" ? `“${renders.finished.settings.timeline_name}” has finished rendering.` : `“${renders.finished.settings.timeline_name}” could not be rendered.`}</span><button className="secondary-button" onClick={() => { setProjectId(renders.finished!.project_id); setPage("Create Video"); renders.dismiss(); }}>Open</button><button className="secondary-button" onClick={renders.dismiss}>Dismiss</button></div>}
     </main>
   </div>;
 }
@@ -64,13 +73,8 @@ function Settings({ backend, refresh, retry }: { backend: BackendStatus; refresh
   return <section className="content placeholder-content"><div className="eyebrow"><span className="eyebrow-line" /> WORKSPACE</div><h1>Settings<span className="heading-period">.</span></h1><p className="welcome-subtitle">Local application and backend status.</p><div className="settings-status"><div className="section-heading"><div><h2>Local backend</h2><p>Connection and database status for this desktop session.</p></div><button className="secondary-button" onClick={() => void refresh()}>Refresh status</button></div><div className="settings-status-row"><span className={`state-indicator ${backend.state}`} /><div><strong>{backendLabel(backend.state)}</strong><small>Database {backend.database_ready ? "ready" : "not ready"}</small></div>{(backend.state === "error" || backend.state === "stopped") && <button className="secondary-button" onClick={retry}>Retry backend</button>}</div>{backend.error && <p className="settings-error" role="status">{backend.error}</p>}<p className="settings-note">Backend credentials and internal diagnostics are not shown here.</p></div></section>;
 }
 
-function Placeholder({ page, onBack, onCreate }: { page: Page; onBack: () => void; onCreate: () => void }) {
-  const descriptions: Record<"Create Video" | "Media Library" | "Templates", string> = {
-    "Create Video": "Video generation is not implemented in this phase. Your project brief is ready to build on.",
-    "Media Library": "Media importing and asset management are planned for a later phase.",
-    Templates: "Documentary templates are not available yet.",
-  };
-  return <section className="content placeholder-content"><div className="eyebrow"><span className="eyebrow-line" /> WORKSPACE</div><h1>{page}<span className="heading-period">.</span></h1><div className="empty-state"><div className="empty-art"><BrandMark /></div><h2>{page === "Create Video" ? "Project management comes first" : "This workspace is reserved"}</h2><p>{descriptions[page as keyof typeof descriptions]}</p>{page === "Create Video" ? <button className="primary-button" onClick={onCreate}>Create a project</button> : <button className="secondary-button" onClick={onBack}>Back to dashboard</button>}</div></section>;
+function Placeholder({ page, onBack }: { page: Page; onBack: () => void }) {
+  return <section className="content placeholder-content"><div className="eyebrow"><span className="eyebrow-line" /> WORKSPACE</div><h1>{page}<span className="heading-period">.</span></h1><div className="empty-state"><div className="empty-art"><BrandMark /></div><h2>This workspace is reserved</h2><p>Documentary templates are not available yet.</p><button className="secondary-button" onClick={onBack}>Back to dashboard</button></div></section>;
 }
 
 export default App;

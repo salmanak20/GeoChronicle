@@ -285,3 +285,67 @@ Places, markers, routes, regions, and layers were not repeated natively in this 
 - Content Studio lists the 20 newest storyboards of the selected script, and the map picker lists up to 200 scenes per project.
 - Phase 4 routes that read a script or storyboard by ID are not project-scoped at the API. The desktop only requests IDs belonging to the open project.
 - Databases created with an early version of migration `0003` report nullability differences on nine Phase 4 timestamp columns under `alembic check`. This predates Phase 5 storyboard work and does not affect the new columns.
+
+## Phase 6 — Video Production and Rendering (2026-12-29)
+
+**Status: PASS.** Built on `main` on top of `b9d3066`. The design is in [ARCHITECTURE.md](ARCHITECTURE.md#phase-6-video-production).
+
+### Findings
+
+- The backend had no media, timeline, or rendering code. Create Video and Media Library were placeholders. FFmpeg 9.0.2 with libx264, AAC, and libass was already installed.
+- Rust held its state lock for the whole of each backend request, so one slow request blocked every other command and the status check. Requests are now sent after the lock is released.
+- Tauri's dialog plugin replaces `window.confirm` with an asynchronous version, which would have made existing delete buttons skip their confirmation. The app uses `rfd` directly instead, the only new direct dependency.
+
+### Changes
+
+- Migration `0010_video_production`: five new tables, no change to existing ones.
+- Backend: managed media storage, timelines with revision checks, map and subtitle drawing, the FFmpeg pipeline, and 21 production routes. Deleting a project also stops its renders and removes its managed media.
+- Desktop: typed commands, native file dialogs, and a read-only media protocol.
+- Interface: production workspace, Media Library page, and a render notice that appears on any page.
+
+### Automated checks
+
+- Backend: 122 passed (48 new), run as separate groups, with the existing Starlette deprecation warning. The render tests produce real files with FFmpeg and check their pixels, loudness, and frame counts.
+- Frontend `npm test`: 67 passed (41 new). Type check and production build passed, with the existing bundle-size warning.
+- Rust: `cargo fmt -- --check` and `cargo check` passed; 36 unit tests (5 new) and 2 lifecycle tests passed.
+- `npm run tauri build -- --no-bundle`: passed. Installers were not built.
+- Migration `0010` was upgraded, downgraded, and upgraded again on a copy of the existing database with every row kept. `alembic check` is clean on a new database.
+
+### Native walkthrough
+
+Run in the release `geochronicle.exe` with mouse and keyboard input, on a scratch copy of the local database. The real database was unchanged.
+
+| Step | Result |
+| --- | --- |
+| 1. Create a project | Pass |
+| 2–4. Import an image, a video, audio, and SRT through the native file dialog | Pass |
+| 5. Create a timeline | Pass |
+| 6. Add visual assets | Pass |
+| 7. Add a storyboard scene | Pass; it used its linked map |
+| 8. Add a geographic scene | Pass |
+| 9. Add audio | Pass |
+| 10. Add subtitles | Pass; two imported, one in Urdu, and one added by hand |
+| 11. Configure transitions | Pass; 1-second crossfade, fade out, and audio fade |
+| 12–14. Save, restart, and restore | Pass |
+| 15–16. Render and observe progress | Pass; another page opened normally during the render |
+| 17. Output exists and plays | Pass; also saved through the native save dialog |
+| 18. Expected content | Pass; see below |
+| 19. Cancel a render | Pass; FFmpeg stopped, no partial file, earlier video kept |
+| 20. Delete the project | Pass; managed media removed, original files kept |
+
+FFprobe reported H.264 1280×720 at 30 fps, 420 frames, 14.0 seconds, with AAC audio. Sampled pixels matched the image, the video, and the midpoint of their crossfade, and showed the map fading out. Music was present throughout, and the video's own sound only during its clip. The Phase 5 walkthrough was then repeated on the same build and passed.
+
+Not repeated natively, but covered by automated tests: attaching a narration recording, removing media that is in use, and recovery after a failed render or a crash. The light theme and **Show in folder** were not checked in the native app.
+
+### Known limitations
+
+- No speech is generated; narration is silent until a recording is attached.
+- Map layers hidden in the Geographic Workspace are left out of videos, but the workspace map itself still draws them. Map bearing and pitch are not drawn.
+- The live preview is an approximation; **Exact preview** uses the export pipeline.
+- Media is stored beside the database, normally on `C:`. Set `GEOCHRONICLE_MEDIA_DIR` when that drive is short of space.
+- One subtitle style per timeline, and SRT files must be UTF-8 or UTF-16.
+- Python, the backend, and FFmpeg are not bundled with the release executable.
+
+### Roadmap
+
+Not started: AI image, video, and speech generation; animated map cameras; timeline templates; and packaging the backend with the app.

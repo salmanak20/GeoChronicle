@@ -16,6 +16,8 @@ from app.db.session import configure_database
 from app.db import session as db_session
 from app.models import ProviderConfiguration
 from sqlalchemy import select
+from app.services import render
+from app.services.media import MediaError
 
 
 def migrate_database(engine=None) -> None:
@@ -71,7 +73,10 @@ async def lifespan(app: FastAPI):
             .where(ResearchSession.status.in_(("pending", "running")))
             .values(status="failed", progress=None, error="Research was interrupted when the application closed. Retry to continue.", completed_at=datetime.now(UTC))
         )
+    with db_session.SessionLocal() as db:
+        render.recover_interrupted_jobs(db)
     yield
+    render.manager.shutdown()
 
 
 app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan)
@@ -81,6 +86,12 @@ app.include_router(router)
 @app.exception_handler(Exception)
 async def exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": {"code": "internal_error", "message": "An unexpected error occurred"}})
+
+
+
+@app.exception_handler(MediaError)
+async def media_error_handler(request: Request, exc: MediaError):
+    return JSONResponse(status_code=exc.status, content={"detail": {"code": exc.code, "message": exc.message}})
 
 
 configure_logging()

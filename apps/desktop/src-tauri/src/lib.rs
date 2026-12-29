@@ -1,3 +1,5 @@
+mod production;
+
 use rand::RngCore;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
@@ -339,6 +341,20 @@ impl BackendManager {
         }
     }
 
+    /// The address and secret of the running backend. The state lock is released before any request
+    /// is sent, so a long import or render poll cannot stall other commands or the status check.
+    fn endpoint(&self) -> Result<(u16, String), String> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Backend state unavailable".to_string())?;
+        inner
+            .process
+            .as_ref()
+            .map(|process| (process.port, process.token.clone()))
+            .ok_or_else(|| "Backend is disconnected".to_string())
+    }
+
     fn api_request<T: DeserializeOwned>(
         &self,
         method: reqwest::Method,
@@ -346,21 +362,25 @@ impl BackendManager {
         query: &[(String, String)],
         body: Option<serde_json::Value>,
     ) -> Result<T, String> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Backend state unavailable".to_string())?;
-        let process = inner
-            .process
-            .as_ref()
-            .ok_or_else(|| "Backend is disconnected".to_string())?;
+        self.api_request_within(Duration::from_secs(90), method, path, query, body)
+    }
+
+    fn api_request_within<T: DeserializeOwned>(
+        &self,
+        timeout: Duration,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<serde_json::Value>,
+    ) -> Result<T, String> {
+        let (port, token) = self.endpoint()?;
         let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(90))
+            .timeout(timeout)
             .build()
             .map_err(|_| "Backend HTTP client unavailable".to_string())?;
         let mut request = client
-            .request(method, format!("http://127.0.0.1:{}{path}", process.port))
-            .header("X-Geo-Token", &process.token)
+            .request(method, format!("http://127.0.0.1:{port}{path}"))
+            .header("X-Geo-Token", token)
             .query(query);
         if let Some(body) = body {
             request = request.json(&body);
@@ -1776,6 +1796,16 @@ fn update_narration_segment(
 pub fn run() {
     tauri::Builder::default()
         .manage(BackendManager::new())
+        .register_asynchronous_uri_scheme_protocol("gcmedia", |context, request, responder| {
+            let manager = context
+                .app_handle()
+                .state::<BackendManager>()
+                .inner()
+                .clone();
+            std::thread::spawn(move || {
+                responder.respond(production::media_response(&manager, &request));
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             backend_status,
             retry_backend,
@@ -1836,7 +1866,25 @@ pub fn run() {
             get_geo_context,
             create_geo_layer,
             update_geo_layer,
-            delete_geo_layer
+            delete_geo_layer,
+            production::production_engine_status,
+            production::production_sources,
+            production::list_media_assets,
+            production::import_media_assets,
+            production::delete_media_asset,
+            production::media_asset_cues,
+            production::list_production_timelines,
+            production::create_production_timeline,
+            production::get_production_timeline,
+            production::save_production_timeline,
+            production::delete_production_timeline,
+            production::start_production_render,
+            production::list_production_renders,
+            production::get_production_render,
+            production::cancel_production_render,
+            production::delete_production_render,
+            production::reveal_production_render,
+            production::export_production_render
         ])
         .setup(|app| {
             let manager = app.state::<BackendManager>();

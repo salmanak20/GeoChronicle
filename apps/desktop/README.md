@@ -1,6 +1,6 @@
 # GeoChronicle Desktop
 
-Tauri 2 + React + TypeScript shell for the GeoChronicle Windows desktop app. The current UI is a frontend preview: project rows are sample-only, and project creation, persistence, media workflows, and AI features are not implemented.
+Tauri 2 + React + TypeScript shell for the GeoChronicle Windows desktop app. It contains the dashboard, projects, Content Studio, Geographic Workspace, and the production workspace (`src/features/production/`). Data comes from the local backend through typed Rust commands.
 
 ## Development
 

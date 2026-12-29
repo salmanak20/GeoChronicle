@@ -13,9 +13,17 @@ class Settings(BaseSettings):
  ai_model:str="gpt-4o-mini"
  provider_timeout_seconds:float=30
  narration_words_per_minute:int=145
+ media_dir:str=""
+ ffmpeg_dir:str=""
  def resolved_database_url(self):
   if self.database_url:return self.database_url
   path=Path.home()/"AppData"/"Local"/"GeoChronicle"/"geochronicle.db"
   path.parent.mkdir(parents=True,exist_ok=True)
   return "sqlite:///"+path.as_posix()
+ def resolved_media_dir(self):
+  # Managed media lives beside the database unless a larger drive is configured.
+  if self.media_dir:return Path(self.media_dir)
+  url=self.resolved_database_url()
+  if url.startswith("sqlite:///") and ":memory:" not in url:return Path(url.removeprefix("sqlite:///")).parent/"media"
+  return Path.home()/"AppData"/"Local"/"GeoChronicle"/"media"
 settings=Settings()

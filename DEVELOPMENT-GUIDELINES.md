@@ -52,6 +52,14 @@ These rules apply to the implemented Phase 1–4 foundation and later phases. Th
 - Treat SQLite databases as persistent user data. Repair historical schema drift only with forward migrations that preserve existing rows and use safe defaults for newly required values.
 - Do not describe Phase 5 as complete until region editing, full resource CRUD, layer ordering and locking, storyboard association, and the native acceptance walkthrough have each been verified.
 
+### Video production (Phase 6)
+
+- Start FFmpeg only through `services/media.py` and `services/render.py`, with argument lists. Put user text in ASS files through `ass_text`, never in a filter string.
+- Never store, log, or return a user's original file path. Delete only files inside the managed media folder.
+- Draw anything that appears in both the editor and the video through `services/graphics.py`, so the two match.
+- Mark a render complete only after `verify_output` has checked the file.
+- Do not use Tauri's dialog plugin: it replaces `window.confirm` with an asynchronous version, so existing delete confirmations would no longer wait for an answer. File dialogs use `rfd` from Rust.
+
 - Never hardcode API keys, tokens, passwords, or private certificates. Never commit `.env` files or credentials.
 - Use Windows Credential Manager via keyring for provider secrets; expose only provider selection and non-secret settings to the frontend.
 - Do not log credentials, authorization headers, private prompts, or sensitive user data. Redact exceptions from external providers before logging.

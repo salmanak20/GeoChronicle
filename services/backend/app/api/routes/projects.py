@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.routes.health import authorize
 from app.db.session import get_session
 from app.models import Project
+from app.services import media, render
 from app.schemas.project import (
     ProjectCreate,
     ProjectListResponse,
@@ -141,6 +142,10 @@ def delete_project(project_id: int, db: Session = Depends(get_session)) -> Respo
     project = db.get(Project, project_id)
     if project is None:
         raise _not_found(project_id)
+    for job in render.active_jobs(project_id, db):
+        render.manager.cancel(job.id)
+    db.expire_all()
     db.delete(project)
     _commit(db)
+    media.remove_project_media(project_id)
     return Response(status_code=204)

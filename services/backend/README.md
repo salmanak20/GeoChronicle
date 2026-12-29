@@ -1,6 +1,6 @@
-# GeoChronicle Backend (Phases 4–5)
+# GeoChronicle Backend (Phases 4–6)
 
-Python 3.12 FastAPI service launched and supervised by the Tauri Rust process in development. It provides authenticated project management and research/content intelligence backed by SQLite, in addition to health/readiness and migration workflows. Image/audio generation and video rendering are not included.
+Python 3.12 FastAPI service launched and supervised by the Tauri Rust process in development. It provides authenticated project management and research/content intelligence backed by SQLite, in addition to health/readiness and migration workflows. Phase 6 adds media storage, production timelines, and FFmpeg rendering. AI image and audio generation are not included.
 
 ## Setup and commands
 
@@ -90,6 +90,39 @@ The desktop uses an offline Leaflet map with bundled Natural Earth 1:110m public
 
 **Storyboard links:** `PATCH /api/v1/geo/scenes/{scene_id}?project_id=` with `{"storyboard_scene_id": 12}` associates a storyboard scene, and `{"storyboard_scene_id": null}` removes the association. A missing scene, or one from another project, returns 422 `storyboard_scene_not_found` and leaves the saved link unchanged. Migration `0009_storyboard_details` adds the nullable storyboard `title` and `description` columns.
 
+### Video production (Phase 6)
+
+All routes are under `/api/v1/projects/{project_id}/production`, require the launch token, and return 404 for another project's records.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /engine` | FFmpeg version and anything missing |
+| `GET /sources`, `GET /stills/{geo or storyboard}/{id}` | Storyboards, maps, and narration that can be used, and their pictures |
+| `GET, POST /assets`, `DELETE /assets/{id}?force=` | List, import by path, or remove media. Media in use needs `force=true` |
+| `GET /assets/{id}/content`, `/thumbnail`, `/cues` | File, thumbnail, and parsed SRT entries |
+| `GET, POST /timelines`, `GET, PUT, DELETE /timelines/{id}` | Timelines. `PUT` replaces the whole document and needs its current `revision` |
+| `POST /timelines/{id}/renders` | Start a `final` or `preview` render |
+| `GET /renders`, `GET, DELETE /renders/{id}`, `POST /renders/{id}/cancel`, `GET /renders/{id}/content`, `/location` | Follow, remove, cancel, and open renders |
+
+| Topic | Supported |
+| --- | --- |
+| Output | MP4, H.264 High `yuv420p`, AAC 48 kHz stereo; 720p or 1080p on the short side; 24, 25, or 30 fps; the project's aspect ratio |
+| Quality | Draft (CRF 28), Standard (CRF 21), High (CRF 18, slower preset) |
+| Media | 20 GB and 4 hours per file; images up to 100 megapixels |
+| Timeline | 24 tracks, 500 media clips, 2,000 subtitles, 4 hours; shortest clip 0.1 seconds |
+| Subtitles | SRT in UTF-8 or UTF-16. Segoe UI with Windows font fallback, including right-to-left scripts such as Urdu |
+
+| Setting | Effect |
+| --- | --- |
+| `GEOCHRONICLE_MEDIA_DIR` | Media folder; the default is `media` beside the database |
+| `GEOCHRONICLE_FFMPEG_DIR` | Folder containing `ffmpeg.exe` and `ffprobe.exe` |
+
+**Errors:** messages shown to the user are plain and contain no paths. A failed render also keeps the end of FFmpeg's log as technical details, with local paths removed. A failed or cancelled render leaves the timeline, sources, and earlier videos untouched, and can be started again.
+
+**Tests:** `test_production_api.py` covers storage, ownership, validation, and saving. `test_production_render.py` creates small clips with FFmpeg, renders them, and checks the resulting files' pixels, loudness, and frame counts. It needs FFmpeg and no network.
+
+**Limits:** one subtitle style per timeline; no speed changes, keyframes, or colour correction; map bearing and pitch are not drawn; map layers hidden in the Geographic Workspace are left out of the video even though the workspace map still draws them; the world outline is read from the desktop source tree.
+
 ## Limitations
 
-The Python runtime and backend are not bundled as a Tauri sidecar. Release verification currently builds an unbundled executable; installed-app backend discovery and packaging are not implemented or claimed. Research and content workflows are implemented; maps, generated media, image/speech generation, and video rendering remain out of scope.
+The Python runtime and backend are not bundled as a Tauri sidecar. Release verification currently builds an unbundled executable; installed-app backend discovery and packaging are not implemented or claimed. AI-generated images, video, and speech remain out of scope. Phase 6 limits are listed under Video production.

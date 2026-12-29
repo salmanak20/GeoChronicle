@@ -9,7 +9,8 @@ PHASE_1_TO_4_TABLES = {
     'script_versions', 'storyboards', 'storyboard_scenes', 'narration_segments',
 }
 PHASE_5_TABLES = {'geo_scenes', 'geo_places', 'geo_markers', 'geo_routes', 'geo_regions', 'geo_layers'}
-EXPECTED_TABLES = PHASE_1_TO_4_TABLES | PHASE_5_TABLES
+PHASE_6_TABLES = {"media_assets", "production_timelines", "timeline_tracks", "timeline_clips", "render_jobs"}
+EXPECTED_TABLES = PHASE_1_TO_4_TABLES | PHASE_5_TABLES | PHASE_6_TABLES
 
 
 def test_models_and_constraints(tmp_path):
@@ -49,7 +50,7 @@ def test_storyboard_scene_section_key_repair_migration(tmp_path, monkeypatch):
         assert "approved" in section_columns
         assert connection.execute(text("SELECT content, approved FROM script_sections WHERE id = 1")).one() == ("Preserved script", 0)
         assert connection.execute(text("SELECT script_id, schema_version, title, description FROM storyboards WHERE id = 1")).one() == (1, "1.1", None, None)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_storyboard_details"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0010_video_production"
 
     command.downgrade(config, "0008_script_section_approval")
     with engine.connect() as connection:
