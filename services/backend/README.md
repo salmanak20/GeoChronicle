@@ -1,4 +1,4 @@
-# GeoChronicle Backend (Phase 4)
+# GeoChronicle Backend (Phases 4–5)
 
 Python 3.12 FastAPI service launched and supervised by the Tauri Rust process in development. It provides authenticated project management and research/content intelligence backed by SQLite, in addition to health/readiness and migration workflows. Image/audio generation and video rendering are not included.
 
@@ -33,7 +33,7 @@ The desktop redirects backend stdout/stderr to `%LOCALAPPDATA%\GeoChronicle\logs
 
 Migration `0003_content_intelligence` adds research sessions, deduplicated source records and provenance, claims and source relationships, fact-check suggestions, script documents/sections/versions, storyboard scenes, and narration segments. Existing project rows remain intact. On startup, sessions left `running` by a prior process are marked failed for recovery.
 
-Content routes below `/api/v1/content` require the same bearer authentication as project routes. They support provider status/configuration, research sessions and source details, claim review and fact-check suggestions, script versions/section editing/approval, storyboard generation/editing, and narration segmentation. An AI fact-check is stored as a suggestion; only the reviewer endpoint changes a claim's verification status. Editing/regenerating a script section revokes approval and removes narration derived from changed content. Narration planning accepts only scenes linked to approved script sections.
+Content routes below `/api/v1/content` require the same bearer authentication as project routes. They support provider status/configuration, research sessions and source details, claim review and fact-check suggestions, script versions/section editing/approval, storyboard generation, manual storyboard and scene creation, storyboard editing, and narration segmentation. An AI fact-check is stored as a suggestion; only the reviewer endpoint changes a claim's verification status. Editing/regenerating a script section revokes approval and removes narration derived from changed content. Narration planning accepts only scenes linked to approved script sections.
 
 Research search uses `SearchProvider`; JSON generation uses `AIProvider`. `none` disables either provider. Configure optional Tavily and OpenAI-compatible adapters with non-secret settings through Content Studio or `.env`. Set secrets in Windows Credential Manager using the backend's Windows account:
 
@@ -68,6 +68,27 @@ cargo test
 ```
 
 `cargo test` includes actual local Python process startup, authenticated readiness, missing/invalid token rejection, authenticated shutdown, process exit, and child reaping. Rust unit tests cover lifecycle decisions, serialization, project types, safe API errors, and port allocation. Frontend tests run from `apps/desktop` with `npm test` (Vitest and React Testing Library).
+
+### Geographic visualization (Phase 5)
+
+Authenticated `/api/v1/geo` routes provide project-scoped places, map scenes, markers, routes, regions, and ordered layers. Alembic revisions `0004_geographic_visualization` and `0005_geo_regions_and_links` add geographic entities and validated GeoJSON/research links; `0006_geo_layer_locking` persists layer locks and optional marker layer assignments; `0007_storyboard_scene_section_key` and `0008_script_section_approval` safely add two nullable/defaulted Phase 4 columns missing from older databases that were already stamped at the latest historical revision. Resource operations require the owning `project_id`; optional place, claim, source, layer, and storyboard links are checked against that project.
+
+The desktop uses an offline Leaflet map with bundled Natural Earth 1:110m public-domain reference boundaries. It makes no tile-provider requests, so no network or tile key is required. Historical or disputed borders must be represented as explicitly labeled user GeoJSON; reference boundaries are not authoritative for those cases.
+
+**Layer locking:** migration `0006_geo_layer_locking` adds persisted `GeoLayer.locked` (default false) and an optional marker layer reference. The backend rejects marker creation, update, or deletion on a locked layer; locked layer properties and ordering are protected until unlocked. The UI exposes lock/unlock and disables rename/delete while locked. Existing markers without a layer remain editable.
+
+**Route editor:** start a draft with **Add route points on map**, click to append ordered `[longitude, latitude]` points, select a point, or choose **Insert after** to add the next map click between existing points. The dashed preview and numbered point list update as the draft changes; individual points can be removed before saving. The JSON editor remains available and route geometry is validated by both the desktop form and API.
+
+**Manual storyboards:** these routes need no AI provider or credentials. Titles are trimmed and must be 1–200 characters.
+
+| Method | Route | Behavior |
+| --- | --- | --- |
+| POST | `/api/v1/projects/{project_id}/storyboards` | Create an empty storyboard from `title`, optional `description`, and optional `script_id`. A project without a script gets a blank one |
+| PATCH | `/api/v1/storyboards/{storyboard_id}?project_id=` | Replace the title and description |
+| POST | `/api/v1/storyboards/{storyboard_id}/scenes?project_id=` | Append a scene from `title`, optional `narration_text`, `description`, and `duration_seconds` (default 20); at most 100 scenes |
+| PATCH | `/api/v1/storyboard-scenes/{scene_id}?project_id=` | Edit a scene; `project_id` is optional here for compatibility, and is enforced when sent |
+
+**Storyboard links:** `PATCH /api/v1/geo/scenes/{scene_id}?project_id=` with `{"storyboard_scene_id": 12}` associates a storyboard scene, and `{"storyboard_scene_id": null}` removes the association. A missing scene, or one from another project, returns 422 `storyboard_scene_not_found` and leaves the saved link unchanged. Migration `0009_storyboard_details` adds the nullable storyboard `title` and `description` columns.
 
 ## Limitations
 

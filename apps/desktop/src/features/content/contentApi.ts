@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Claim, FactCheck, NarrationSegment, ProviderStatus, ResearchSession, ResearchSource, Scene, ScriptDocument, Storyboard } from "../../types/content";
+import type { NewScene, StoryboardDetails } from "./ManualStoryboard";
 
 export const contentApi = {
   providers: () => invoke<ProviderStatus>("provider_status"),
@@ -20,9 +21,12 @@ export const contentApi = {
   approveSection: (scriptId: number, sectionKey: string, approved: boolean) => invoke<{ script_id: number; section_key: string; approved: boolean }>("set_script_section_approval", { scriptId, sectionKey, approved }),
   regenerateSection: (scriptId: number, sectionKey: string) => invoke<ScriptDocument>("regenerate_script_section", { scriptId, sectionKey }),
   versions: (scriptId: number) => invoke<Array<{ id: number; version_number: number; sections: Array<{ section_key: string; title: string; content: string }>; change_note: string; created_at: string }>>("script_versions", { scriptId }),
+  createManualStoryboard: (projectId: number, scriptId: number | null, details: StoryboardDetails) => invoke<Storyboard>("create_manual_storyboard", { projectId, scriptId, title: details.title, description: details.description }),
+  saveStoryboard: (projectId: number, storyboardId: number, details: StoryboardDetails) => invoke<Storyboard>("update_storyboard", { projectId, storyboardId, title: details.title, description: details.description }),
+  createManualScene: (projectId: number, storyboardId: number, scene: NewScene) => invoke<Scene>("create_storyboard_scene", { projectId, storyboardId, title: scene.title, narrationText: scene.narration_text, description: scene.description }),
   generateStoryboard: (scriptId: number) => invoke<Storyboard>("generate_storyboard", { scriptId }),
   storyboards: (scriptId: number) => invoke<Storyboard[]>("script_storyboards", { scriptId }),
-  saveScene: (sceneId: number, scene: Omit<Scene, "id" | "scene_number">) => invoke<Scene>("update_storyboard_scene", { sceneId, payload: scene }),
+  saveScene: (projectId: number, sceneId: number, scene: Omit<Scene, "id" | "scene_number">) => invoke<Scene>("update_storyboard_scene", { projectId, sceneId, payload: scene }),
   prepareNarration: (storyboardId: number, wordsPerMinute: number) => invoke<{ storyboard_id: number; words_per_minute: number; segments: NarrationSegment[] }>("prepare_narration", { storyboardId, wordsPerMinute }),
   narration: (storyboardId: number) => invoke<NarrationSegment[]>("storyboard_narration", { storyboardId }),
   saveNarration: (segmentId: number, text: string, wordsPerMinute: number) => invoke<NarrationSegment>("update_narration_segment", { segmentId, text, wordsPerMinute }),

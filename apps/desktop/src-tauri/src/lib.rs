@@ -650,6 +650,640 @@ fn project_stats(manager: tauri::State<BackendManager>) -> Result<ProjectStats, 
 }
 
 type ContentResponse = serde_json::Value;
+type GeoResponse = serde_json::Value;
+
+// ── Geographic place inputs ───────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize)]
+struct GeoPlaceInput {
+    name: String,
+    description: Option<String>,
+    latitude: f64,
+    longitude: f64,
+    country: Option<String>,
+    place_type: String,
+    meta: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GeoPlaceUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latitude: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    longitude: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta: Option<serde_json::Value>,
+}
+
+// ── Geographic scene inputs ───────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize)]
+struct GeoSceneInput {
+    name: String,
+    description: Option<String>,
+    center_lat: f64,
+    center_lon: f64,
+    zoom: f64,
+    bearing: f64,
+    pitch: f64,
+    aspect_ratio: String,
+    storyboard_scene_id: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GeoSceneUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    center_lat: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    center_lon: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zoom: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bearing: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pitch: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aspect_ratio: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storyboard_scene_id: Option<i64>,
+}
+
+// ── Marker inputs ─────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize)]
+struct GeoMarkerInput {
+    label: String,
+    latitude: f64,
+    longitude: f64,
+    category: String,
+    color: String,
+    size: u8,
+    visible: bool,
+    icon: Option<String>,
+    place_id: Option<i64>,
+    claim_id: Option<i64>,
+    source_id: Option<i64>,
+    layer_id: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GeoMarkerUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latitude: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    longitude: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claim_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_id: Option<i64>,
+}
+
+// ── Route inputs ──────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize)]
+struct GeoRouteInput {
+    name: String,
+    route_type: String,
+    direction: Option<String>,
+    color: String,
+    width: u8,
+    line_style: String,
+    points: Vec<serde_json::Value>,
+    animation_meta: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GeoRouteUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direction: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line_style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    points: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    animation_meta: Option<serde_json::Value>,
+}
+
+// ── Layer inputs ──────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize)]
+struct GeoLayerInput {
+    name: String,
+    layer_type: String,
+    visible: bool,
+    ordering: i32,
+    opacity: f64,
+    style_config: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GeoLayerUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ordering: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opacity: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    style_config: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locked: Option<bool>,
+}
+
+// ── Coordinate bounds ─────────────────────────────────────────────────────────
+
+fn valid_lat(lat: f64) -> bool {
+    (-90.0..=90.0).contains(&lat)
+}
+
+fn valid_lon(lon: f64) -> bool {
+    (-180.0..=180.0).contains(&lon)
+}
+
+fn valid_zoom(zoom: f64) -> bool {
+    (0.0..=22.0).contains(&zoom)
+}
+
+// ── Place commands ────────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn list_geo_places(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+) -> Result<GeoResponse, String> {
+    manager.api_request(
+        reqwest::Method::GET,
+        &format!("/api/v1/geo/projects/{project_id}/places"),
+        &[],
+        None,
+    )
+}
+
+#[tauri::command]
+fn create_geo_place(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    payload: GeoPlaceInput,
+) -> Result<GeoResponse, String> {
+    if !valid_lat(payload.latitude) || !valid_lon(payload.longitude) {
+        return Err("Place coordinates are out of range".into());
+    }
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid place input".to_string())?;
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/geo/projects/{project_id}/places"),
+        &[],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn update_geo_place(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    place_id: i64,
+    payload: GeoPlaceUpdate,
+) -> Result<GeoResponse, String> {
+    if let Some(lat) = payload.latitude {
+        if !valid_lat(lat) {
+            return Err("Place latitude is out of range".into());
+        }
+    }
+    if let Some(lon) = payload.longitude {
+        if !valid_lon(lon) {
+            return Err("Place longitude is out of range".into());
+        }
+    }
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid place update".to_string())?;
+    manager.api_request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/geo/places/{place_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn delete_geo_place(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    place_id: i64,
+) -> Result<(), String> {
+    manager.api_request(
+        reqwest::Method::DELETE,
+        &format!("/api/v1/geo/places/{place_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        None,
+    )
+}
+
+// ── Scene commands ────────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn list_geo_scenes(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+) -> Result<GeoResponse, String> {
+    manager.api_request(
+        reqwest::Method::GET,
+        &format!("/api/v1/geo/projects/{project_id}/scenes"),
+        &[],
+        None,
+    )
+}
+
+#[tauri::command]
+fn create_geo_scene(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    payload: GeoSceneInput,
+) -> Result<GeoResponse, String> {
+    if !valid_lat(payload.center_lat) || !valid_lon(payload.center_lon) {
+        return Err("Scene center coordinates are out of range".into());
+    }
+    if !valid_zoom(payload.zoom) {
+        return Err("Scene zoom must be between 0 and 22".into());
+    }
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid scene input".to_string())?;
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/geo/projects/{project_id}/scenes"),
+        &[],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn get_geo_scene(
+    manager: tauri::State<BackendManager>,
+    scene_id: i64,
+) -> Result<GeoResponse, String> {
+    manager.api_request(
+        reqwest::Method::GET,
+        &format!("/api/v1/geo/scenes/{scene_id}"),
+        &[],
+        None,
+    )
+}
+
+#[tauri::command]
+fn update_geo_scene(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    scene_id: i64,
+    payload: GeoSceneUpdate,
+) -> Result<GeoResponse, String> {
+    if let Some(lat) = payload.center_lat {
+        if !valid_lat(lat) {
+            return Err("Scene center latitude is out of range".into());
+        }
+    }
+    if let Some(lon) = payload.center_lon {
+        if !valid_lon(lon) {
+            return Err("Scene center longitude is out of range".into());
+        }
+    }
+    if let Some(zoom) = payload.zoom {
+        if !valid_zoom(zoom) {
+            return Err("Scene zoom must be between 0 and 22".into());
+        }
+    }
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid scene update".to_string())?;
+    manager.api_request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/geo/scenes/{scene_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn set_geo_storyboard_scene(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    scene_id: i64,
+    storyboard_scene_id: Option<i64>,
+) -> Result<GeoResponse, String> {
+    manager.api_request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/geo/scenes/{scene_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(serde_json::json!({"storyboard_scene_id": storyboard_scene_id})),
+    )
+}
+
+#[tauri::command]
+fn duplicate_geo_scene(
+    manager: tauri::State<BackendManager>,
+    scene_id: i64,
+) -> Result<GeoResponse, String> {
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/geo/scenes/{scene_id}/duplicate"),
+        &[],
+        Some(serde_json::json!({})),
+    )
+}
+
+#[tauri::command]
+fn delete_geo_scene(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    scene_id: i64,
+) -> Result<(), String> {
+    manager.api_request(
+        reqwest::Method::DELETE,
+        &format!("/api/v1/geo/scenes/{scene_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        None,
+    )
+}
+
+// ── Marker commands ───────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn create_geo_marker(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    scene_id: i64,
+    payload: GeoMarkerInput,
+) -> Result<GeoResponse, String> {
+    if !valid_lat(payload.latitude) || !valid_lon(payload.longitude) {
+        return Err("Marker coordinates are out of range".into());
+    }
+    if payload.label.is_empty() || payload.label.len() > 300 {
+        return Err("Marker label must be between 1 and 300 characters".into());
+    }
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid marker input".to_string())?;
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/geo/scenes/{scene_id}/markers"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn update_geo_marker(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    marker_id: i64,
+    payload: GeoMarkerUpdate,
+) -> Result<GeoResponse, String> {
+    if let Some(lat) = payload.latitude {
+        if !valid_lat(lat) {
+            return Err("Marker latitude is out of range".into());
+        }
+    }
+    if let Some(lon) = payload.longitude {
+        if !valid_lon(lon) {
+            return Err("Marker longitude is out of range".into());
+        }
+    }
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid marker update".to_string())?;
+    manager.api_request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/geo/markers/{marker_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn delete_geo_marker(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    marker_id: i64,
+) -> Result<(), String> {
+    manager.api_request(
+        reqwest::Method::DELETE,
+        &format!("/api/v1/geo/markers/{marker_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        None,
+    )
+}
+
+// ── Route commands ────────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn create_geo_route(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    scene_id: i64,
+    payload: GeoRouteInput,
+) -> Result<GeoResponse, String> {
+    if payload.name.is_empty() || payload.name.len() > 300 {
+        return Err("Route name must be between 1 and 300 characters".into());
+    }
+    if payload.points.len() > 500 {
+        return Err("Route may not exceed 500 points".into());
+    }
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid route input".to_string())?;
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/geo/scenes/{scene_id}/routes"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn update_geo_route(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    route_id: i64,
+    payload: GeoRouteUpdate,
+) -> Result<GeoResponse, String> {
+    if let Some(pts) = &payload.points {
+        if pts.len() > 500 {
+            return Err("Route may not exceed 500 points".into());
+        }
+    }
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid route update".to_string())?;
+    manager.api_request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/geo/routes/{route_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn delete_geo_route(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    route_id: i64,
+) -> Result<(), String> {
+    manager.api_request(
+        reqwest::Method::DELETE,
+        &format!("/api/v1/geo/routes/{route_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        None,
+    )
+}
+
+// ── Layer commands ────────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn create_geo_region(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    scene_id: i64,
+    payload: serde_json::Value,
+) -> Result<GeoResponse, String> {
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/geo/scenes/{scene_id}/regions"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(payload),
+    )
+}
+
+#[tauri::command]
+fn update_geo_region(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    region_id: i64,
+    payload: serde_json::Value,
+) -> Result<GeoResponse, String> {
+    manager.api_request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/geo/regions/{region_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(payload),
+    )
+}
+
+#[tauri::command]
+fn delete_geo_region(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    region_id: i64,
+) -> Result<(), String> {
+    manager.api_request(
+        reqwest::Method::DELETE,
+        &format!("/api/v1/geo/regions/{region_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        None,
+    )
+}
+
+#[tauri::command]
+fn reorder_geo_layers(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    scene_id: i64,
+    layer_ids: Vec<i64>,
+) -> Result<GeoResponse, String> {
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/geo/scenes/{scene_id}/layers/reorder"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(serde_json::json!({"layer_ids": layer_ids})),
+    )
+}
+
+#[tauri::command]
+fn get_geo_context(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+) -> Result<GeoResponse, String> {
+    manager.api_request(
+        reqwest::Method::GET,
+        &format!("/api/v1/geo/projects/{project_id}/context"),
+        &[],
+        None,
+    )
+}
+
+#[tauri::command]
+fn create_geo_layer(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    scene_id: i64,
+    payload: GeoLayerInput,
+) -> Result<GeoResponse, String> {
+    if payload.name.is_empty() || payload.name.len() > 200 {
+        return Err("Layer name must be between 1 and 200 characters".into());
+    }
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid layer input".to_string())?;
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/geo/scenes/{scene_id}/layers"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn update_geo_layer(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    layer_id: i64,
+    payload: GeoLayerUpdate,
+) -> Result<GeoResponse, String> {
+    let body = serde_json::to_value(payload).map_err(|_| "Invalid layer update".to_string())?;
+    manager.api_request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/geo/layers/{layer_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(body),
+    )
+}
+
+#[tauri::command]
+fn delete_geo_layer(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    layer_id: i64,
+) -> Result<(), String> {
+    manager.api_request(
+        reqwest::Method::DELETE,
+        &format!("/api/v1/geo/layers/{layer_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        None,
+    )
+}
 
 #[derive(Serialize, Deserialize)]
 struct SceneUpdateInput {
@@ -986,18 +1620,106 @@ fn script_storyboards(
     )
 }
 
+fn storyboard_details_error(title: &str, description: Option<&str>) -> Option<&'static str> {
+    if title.trim().is_empty() || title.trim().chars().count() > 200 {
+        return Some("Storyboard title must be between 1 and 200 characters");
+    }
+    if description.is_some_and(|text| text.chars().count() > 5_000) {
+        return Some("Storyboard description must be 5,000 characters or fewer");
+    }
+    None
+}
+
+fn storyboard_scene_error(title: &str, narration: &str, description: &str) -> Option<&'static str> {
+    if title.trim().is_empty() || title.trim().chars().count() > 200 {
+        return Some("Scene title must be between 1 and 200 characters");
+    }
+    if narration.chars().count() > 12_000 || description.chars().count() > 8_000 {
+        return Some("Scene narration or description is too long");
+    }
+    None
+}
+
+#[tauri::command]
+fn create_manual_storyboard(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    script_id: Option<i64>,
+    title: String,
+    description: Option<String>,
+) -> Result<ContentResponse, String> {
+    if let Some(error) = storyboard_details_error(&title, description.as_deref()) {
+        return Err(error.into());
+    }
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/projects/{project_id}/storyboards"),
+        &[],
+        Some(
+            serde_json::json!({"title": title, "description": description, "script_id": script_id}),
+        ),
+    )
+}
+
+#[tauri::command]
+fn update_storyboard(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    storyboard_id: i64,
+    title: String,
+    description: Option<String>,
+) -> Result<ContentResponse, String> {
+    if let Some(error) = storyboard_details_error(&title, description.as_deref()) {
+        return Err(error.into());
+    }
+    manager.api_request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/storyboards/{storyboard_id}"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(serde_json::json!({"title": title, "description": description})),
+    )
+}
+
+#[tauri::command]
+fn create_storyboard_scene(
+    manager: tauri::State<BackendManager>,
+    project_id: i64,
+    storyboard_id: i64,
+    title: String,
+    narration_text: String,
+    description: String,
+) -> Result<ContentResponse, String> {
+    if let Some(error) = storyboard_scene_error(&title, &narration_text, &description) {
+        return Err(error.into());
+    }
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/storyboards/{storyboard_id}/scenes"),
+        &[("project_id".into(), project_id.to_string())],
+        Some(serde_json::json!({"title": title, "narration_text": narration_text, "description": description})),
+    )
+}
+
 #[tauri::command]
 fn update_storyboard_scene(
     manager: tauri::State<BackendManager>,
+    project_id: i64,
     scene_id: i64,
     payload: SceneUpdateInput,
 ) -> Result<ContentResponse, String> {
+    if let Some(error) = storyboard_scene_error(
+        &payload.title,
+        &payload.narration_text,
+        &payload.description,
+    ) {
+        return Err(error.into());
+    }
     let body =
         serde_json::to_value(payload).map_err(|_| "Invalid storyboard scene update".to_string())?;
     manager.api_request(
         reqwest::Method::PATCH,
         &format!("/api/v1/storyboard-scenes/{scene_id}"),
-        &[],
+        &[("project_id".into(), project_id.to_string())],
         Some(body),
     )
 }
@@ -1083,10 +1805,38 @@ pub fn run() {
             script_versions,
             generate_storyboard,
             script_storyboards,
+            create_manual_storyboard,
+            update_storyboard,
+            create_storyboard_scene,
             update_storyboard_scene,
             prepare_narration,
             storyboard_narration,
-            update_narration_segment
+            update_narration_segment,
+            list_geo_places,
+            create_geo_place,
+            update_geo_place,
+            delete_geo_place,
+            list_geo_scenes,
+            create_geo_scene,
+            get_geo_scene,
+            update_geo_scene,
+            set_geo_storyboard_scene,
+            duplicate_geo_scene,
+            delete_geo_scene,
+            create_geo_marker,
+            update_geo_marker,
+            delete_geo_marker,
+            create_geo_route,
+            update_geo_route,
+            delete_geo_route,
+            create_geo_region,
+            update_geo_region,
+            delete_geo_region,
+            reorder_geo_layers,
+            get_geo_context,
+            create_geo_layer,
+            update_geo_layer,
+            delete_geo_layer
         ])
         .setup(|app| {
             let manager = app.state::<BackendManager>();
@@ -1131,6 +1881,19 @@ mod tests {
         assert_eq!(value["claim_ids"][0], 7);
         assert_eq!(value["source_ids"][0], 11);
         assert_eq!(value["narration_text"], "A treaty was signed.");
+    }
+
+    #[test]
+    fn manual_storyboard_input_is_validated_before_reaching_the_backend() {
+        assert!(storyboard_details_error("Danube corridor", None).is_none());
+        assert!(storyboard_details_error("   ", None).is_some());
+        assert!(storyboard_details_error(&"é".repeat(200), Some("Notes")).is_none());
+        assert!(storyboard_details_error(&"a".repeat(201), None).is_some());
+        assert!(storyboard_details_error("Title", Some(&"a".repeat(5_001))).is_some());
+        assert!(storyboard_scene_error("Opening", "", "").is_none());
+        assert!(storyboard_scene_error("", "Narration", "").is_some());
+        assert!(storyboard_scene_error("Opening", &"a".repeat(12_001), "").is_some());
+        assert!(storyboard_scene_error("Opening", "", &"a".repeat(8_001)).is_some());
     }
 
     #[test]
@@ -1340,5 +2103,112 @@ mod tests {
     fn invalid_project_response_is_rejected_by_type_deserializer() {
         let response = serde_json::from_value::<Project>(serde_json::json!({"id":"bad"}));
         assert!(response.is_err());
+    }
+
+    // ── Phase 5 geographic command tests ─────────────────────────────────────
+
+    #[test]
+    fn geo_coordinate_bounds_are_enforced() {
+        assert!(valid_lat(0.0));
+        assert!(valid_lat(-90.0));
+        assert!(valid_lat(90.0));
+        assert!(!valid_lat(-90.1));
+        assert!(!valid_lat(90.1));
+        assert!(valid_lon(0.0));
+        assert!(valid_lon(-180.0));
+        assert!(valid_lon(180.0));
+        assert!(!valid_lon(-180.1));
+        assert!(!valid_lon(180.1));
+    }
+
+    #[test]
+    fn geo_zoom_bounds_are_enforced() {
+        assert!(valid_zoom(0.0));
+        assert!(valid_zoom(22.0));
+        assert!(!valid_zoom(-0.1));
+        assert!(!valid_zoom(22.1));
+    }
+
+    #[test]
+    fn geo_place_input_serializes_to_api_shape() {
+        let place = GeoPlaceInput {
+            name: "Vienna".into(),
+            description: Some("Capital city".into()),
+            latitude: 48.2082,
+            longitude: 16.3738,
+            country: Some("Austria".into()),
+            place_type: "city".into(),
+            meta: serde_json::json!({}),
+        };
+        let value = serde_json::to_value(place).unwrap();
+        assert_eq!(value["name"], "Vienna");
+        assert_eq!(value["place_type"], "city");
+        assert!((value["latitude"].as_f64().unwrap() - 48.2082).abs() < 0.001);
+    }
+
+    #[test]
+    fn geo_scene_input_serializes_to_api_shape() {
+        let scene = GeoSceneInput {
+            name: "Opening shot".into(),
+            description: None,
+            center_lat: 48.2,
+            center_lon: 16.4,
+            zoom: 6.0,
+            bearing: 0.0,
+            pitch: 0.0,
+            aspect_ratio: "16:9".into(),
+            storyboard_scene_id: Some(3),
+        };
+        let value = serde_json::to_value(scene).unwrap();
+        assert_eq!(value["name"], "Opening shot");
+        assert_eq!(value["aspect_ratio"], "16:9");
+        assert_eq!(value["storyboard_scene_id"], 3);
+    }
+
+    #[test]
+    fn geo_route_input_serializes_points() {
+        let route = GeoRouteInput {
+            name: "Silk Road".into(),
+            route_type: "trade".into(),
+            direction: Some("east".into()),
+            color: "#f39c12".into(),
+            width: 3,
+            line_style: "dashed".into(),
+            points: vec![
+                serde_json::json!([39.9, 32.8]),
+                serde_json::json!([45.0, 37.5]),
+            ],
+            animation_meta: serde_json::json!({}),
+        };
+        let value = serde_json::to_value(route).unwrap();
+        assert_eq!(value["points"][0][0], 39.9);
+        assert_eq!(value["line_style"], "dashed");
+    }
+
+    #[test]
+    fn geo_layer_lock_patch_omits_unset_properties() {
+        let value = serde_json::to_value(GeoLayerUpdate {
+            name: None,
+            layer_type: None,
+            visible: None,
+            ordering: None,
+            opacity: None,
+            style_config: None,
+            locked: Some(true),
+        })
+        .unwrap();
+        assert_eq!(value, serde_json::json!({"locked": true}));
+    }
+
+    #[test]
+    fn geo_commands_report_disconnected_backend() {
+        let manager = BackendManager::new();
+        let result: Result<GeoResponse, String> = manager.api_request(
+            reqwest::Method::GET,
+            "/api/v1/geo/projects/1/scenes",
+            &[],
+            None,
+        );
+        assert_eq!(result.unwrap_err(), "Backend is disconnected");
     }
 }

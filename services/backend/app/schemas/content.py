@@ -1,8 +1,10 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import field_validator, model_validator
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+StoryboardTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
 class ResearchStart(BaseModel):
@@ -75,8 +77,29 @@ class SectionApproval(BaseModel):
     approved: bool
 
 
+class StoryboardDetails(BaseModel):
+    title: StoryboardTitle
+    description: str | None = Field(default=None, max_length=5000)
+
+    @field_validator("description")
+    @classmethod
+    def normalize_description(cls, value: str | None) -> str | None:
+        return value.strip() or None if value is not None else None
+
+
+class StoryboardCreate(StoryboardDetails):
+    script_id: int | None = None
+
+
+class SceneCreate(BaseModel):
+    title: StoryboardTitle
+    narration_text: str = Field(default="", max_length=12000)
+    description: str = Field(default="", max_length=8000)
+    duration_seconds: int = Field(default=20, ge=1, le=600)
+
+
 class SceneUpdate(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
+    title: StoryboardTitle
     script_section_key: str | None = Field(default=None, max_length=40)
     narration_text: str = Field(default="", max_length=12000)
     description: str = Field(default="", max_length=8000)

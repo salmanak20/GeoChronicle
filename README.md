@@ -2,13 +2,13 @@
 
 GeoChronicle is a local-first Windows desktop application for researching and developing geopolitical and historical documentary videos. Phase 4 adds source-grounded AI research, human-reviewed claims, versioned scripts, storyboards, and narration planning. Maps, media generation, and final video rendering are later work.
 
-**Current status:** Phases 1–4 are implemented: local FastAPI service, authenticated typed Tauri IPC, SQLite persistence, research and source provenance, claim review, scripts, storyboards, and narration segmentation.
+**Current status:** Phases 1–5 are implemented and Phase 5 acceptance passed on 2026-12-29, including manual storyboards and linking or unlinking map scenes across application restarts. Results and known limitations are in the [development log](DEVELOPMENT-LOG.md).
 
 ## Planned technology stack
 
 - **Desktop:** Tauri 2, Rust, React, TypeScript, Vite, Tailwind CSS, Zustand
 - **Backend:** Python 3.12, FastAPI, SQLAlchemy 2, SQLite, Alembic, Pydantic, WebSockets
-- **Media:** FFmpeg, FFprobe, MapLibre GL, GeoJSON, replaceable AI image and text-to-speech providers
+- **Media:** FFmpeg, FFprobe, Leaflet, GeoJSON, replaceable AI image and text-to-speech providers
 - **Quality:** Pytest, Vitest, React Testing Library, Ruff, TypeScript checks
 
 The repository includes an implemented subset of this stack; see phase notes below for current scope.
@@ -81,6 +81,16 @@ The current app provides a data-backed dashboard and project workflows (create, 
 ## Phase 4: research and content intelligence
 
 Content Studio supports research sessions with deduplicated source provenance, claims linked to source evidence, reviewer-controlled claim status, AI fact-check suggestions, structured script drafts and versions, per-section edits/regeneration, storyboard scenes linked to script sections and researched IDs, and sentence-level narration planning with paragraph indexes and duration estimates. Script edits invalidate approval and dependent narration. Narration requires approved linked script sections.
+
+## Phase 5: Geographic Workspace
+
+Geographic records are project-scoped through authenticated Rust IPC and persisted in SQLite. The Geographic Workspace uses Leaflet with bundled Natural Earth 1:110m reference boundaries, so the base map works offline without tile requests. Users can manage scenes, camera position and zoom, places, markers, routes, GeoJSON regions, ordered layers, visibility and storyboard links. Route drafts show numbered points and a live preview; map clicks append points or insert after a selected point, and points can be removed before save. Layer locks persist and are enforced in backend marker and layer operations. Migrations `0004`–`0008` add the geographic schema and safely repair missing Phase 4 columns in older databases; `0009` adds storyboard titles and descriptions. See [backend setup](services/backend/README.md) and the final native acceptance results in [development log](DEVELOPMENT-LOG.md).
+
+### Storyboards without AI, and linking them to maps
+
+1. Open a project's **Content Studio → Storyboard** and choose **Create storyboard manually** (or **New storyboard** when some exist). Enter a title and, optionally, a description. If the project has no script, a blank one is added to hold the storyboard; no text is generated.
+2. Under **Add a scene**, enter a title and optional narration or description. Saved scenes can be edited in place, and **Saved boards** reopens earlier storyboards.
+3. In the **Geographic Workspace**, select a map scene and pick a scene under **Storyboard link**. The choice is saved immediately. **Remove association** (or **No association**) clears it. Only the current project's storyboard scenes are listed.
 
 Tavily search and OpenAI-compatible JSON generation are optional adapters. Configure provider IDs/endpoints/model in the app or `.env`; install secrets with `keyring set GeoChronicle tavily` and `keyring set GeoChronicle openai`. Without credentials, local review/editing workflows remain available. See [backend setup](services/backend/README.md). Migration `0003_content_intelligence` adds the new tables while preserving existing projects. The Python backend is not bundled into a release executable.
 

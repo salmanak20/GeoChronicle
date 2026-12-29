@@ -3,6 +3,7 @@ import { projectApi } from "../projects/projectApi";
 import type { Project } from "../../types/project";
 import type { Claim, FactCheck, NarrationSegment, ProviderStatus, ResearchSession, ResearchSource, Scene, ScriptDocument, Storyboard } from "../../types/content";
 import { contentApi, errorMessage } from "./contentApi";
+import { NewSceneForm, StoryboardForm, type NewScene, type StoryboardDetails } from "./ManualStoryboard";
 import "./content.css";
 
 type Tab = "Research" | "Fact-check" | "Script" | "Storyboard" | "Narration";
@@ -29,6 +30,9 @@ export function ContentWorkspace({ projectId, onSelectProject, onBack }: { proje
   const [versions, setVersions] = useState<Array<{ id: number; version_number: number; change_note: string; created_at: string }>>([]);
   const [storyboards, setStoryboards] = useState<Storyboard[]>([]);
   const [storyboard, setStoryboard] = useState<Storyboard | null>(null);
+  const [boardsState, setBoardsState] = useState<"loading" | "ready" | "error">("ready");
+  const [boardsRevision, setBoardsRevision] = useState(0);
+  const [creatingBoard, setCreatingBoard] = useState(false);
   const [narration, setNarration] = useState<NarrationSegment[]>([]);
   const [selectedSource, setSelectedSource] = useState<ResearchSource | null>(null);
   const [sourceLimit, setSourceLimit] = useState(8);
@@ -106,13 +110,14 @@ export function ContentWorkspace({ projectId, onSelectProject, onBack }: { proje
   }, [session?.id, session?.status, refreshResearch, loadResearchDetails]);
 
   useEffect(() => {
-    if (!script) { setStoryboards([]); setStoryboard(null); return; }
+    if (!script) { setStoryboards([]); setStoryboard(null); setBoardsState("ready"); return; }
     let active = true;
+    setBoardsState("loading");
     void Promise.all([contentApi.versions(script.id), contentApi.storyboards(script.id)]).then(([versionRows, boards]) => {
-      if (active) { setVersions(versionRows); setStoryboards(boards); setStoryboard(boards[0] ?? null); }
-    }).catch(reason => { if (active) setError(errorMessage(reason)); });
+      if (active) { setVersions(versionRows); setStoryboards(boards); setStoryboard(boards[0] ?? null); setBoardsState("ready"); }
+    }).catch(reason => { if (active) { setError(errorMessage(reason)); setBoardsState("error"); } });
     return () => { active = false; };
-  }, [script?.id]);
+  }, [script?.id, boardsRevision]);
 
   useEffect(() => {
     if (!storyboard) { setNarration([]); return; }
@@ -121,8 +126,8 @@ export function ContentWorkspace({ projectId, onSelectProject, onBack }: { proje
 
   async function run(action: () => Promise<unknown>, done?: (value: any) => void | Promise<void>, message?: string) {
     setBusy(true); setError(""); setSuccess("");
-    try { const result = await action(); await done?.(result); if (message) setSuccess(message); }
-    catch (reason) { setError(errorMessage(reason)); }
+    try { const result = await action(); await done?.(result); if (message) setSuccess(message); return true; }
+    catch (reason) { setError(errorMessage(reason)); return false; }
     finally { setBusy(false); }
   }
 
@@ -190,15 +195,49 @@ export function ContentWorkspace({ projectId, onSelectProject, onBack }: { proje
     if (next) { setStoryboard(next); setDraftScenes({}); }
   }
 
+  async function createStoryboard(details: StoryboardDetails) {
+    if (!projectId) return false;
+    return run(() => contentApi.createManualStoryboard(projectId, script?.id ?? null, details), async value => {
+      const saved = value as Storyboard;
+      if (saved.script_id !== script?.id) {
+        const owner = await contentApi.script(saved.script_id);
+        setScript(owner); setScripts(items => [owner, ...items.filter(item => item.id !== owner.id)]);
+      }
+      setStoryboard(saved); setStoryboards(items => [saved, ...items]); setDraftScenes({}); setCreatingBoard(false);
+    }, "Storyboard created. Add its first scene below.");
+  }
+
+  async function saveStoryboardDetails(board: Storyboard, details: StoryboardDetails) {
+    if (!projectId) return false;
+    return run(() => contentApi.saveStoryboard(projectId, board.id, details), value => {
+      const { title, description } = value as Storyboard;
+      updateBoards(row => row.id === board.id ? { ...row, title, description } : row);
+    }, "Storyboard details saved.");
+  }
+
+  async function addScene(board: Storyboard, scene: NewScene) {
+    if (!projectId) return false;
+    return run(() => contentApi.createManualScene(projectId, board.id, scene), value => {
+      updateBoards(row => row.id === board.id ? { ...row, scenes: [...row.scenes, value as Scene] } : row);
+    }, "Scene added to the storyboard.");
+  }
+
+  // The open board and the saved list hold separate copies; keep both current so reopening a board shows its edits.
+  function updateBoards(change: (board: Storyboard) => Storyboard) {
+    setStoryboard(current => current ? change(current) : current);
+    setStoryboards(items => items.map(change));
+  }
+
   async function saveScene(scene: Scene) {
-    await run(() => contentApi.saveScene(scene.id, {
+    if (!projectId) return;
+    await run(() => contentApi.saveScene(projectId, scene.id, {
       title: scene.title, script_section_key: scene.script_section_key, narration_text: scene.narration_text, description: scene.description,
       duration_seconds: scene.duration_seconds, visual_direction: scene.visual_direction,
       historical_events: scene.historical_events, geographic_references: scene.geographic_references,
       claim_ids: scene.claim_ids, source_ids: scene.source_ids, transition_suggestion: scene.transition_suggestion,
     }), updated => {
       const next = updated as Scene;
-      setStoryboard(current => current ? { ...current, scenes: current.scenes.map(row => row.id === next.id ? next : row) } : current);
+      updateBoards(board => ({ ...board, scenes: board.scenes.map(row => row.id === next.id ? next : row) }));
       setDraftScenes(rows => { const copy = { ...rows }; delete copy[scene.id]; return copy; });
     }, "Scene saved.");
   }
@@ -232,7 +271,10 @@ export function ContentWorkspace({ projectId, onSelectProject, onBack }: { proje
     </div>}
     {tab === "Fact-check" && <div className="content-panel"><div className="content-section-heading"><div><h2>Claim review</h2><p>Evidence links are preserved with each claim. AI assessments are suggestions and require your review.</p></div>{session && <span className="project-status">{claims.length} claims</span>}</div>{!session || claims.length === 0 ? <div className="content-empty"><h3>No claims to review</h3><p>Complete research for this project to extract claims with source references.</p><button className="secondary-button" onClick={() => setTab("Research")}>Go to research</button></div> : <div className="claim-list">{claims.map(item => <ClaimCard key={item.id} claim={item} notes={claimNotes[item.id] ?? item.reviewer_notes ?? ""} busy={busy} checks={claimChecks[item.id] ?? []} onNotes={value => setClaimNotes(current => ({ ...current, [item.id]: value }))} onCheck={() => void run(() => contentApi.factCheck(item.id), result => { setClaimChecks(items => ({ ...items, [item.id]: [result as FactCheck, ...(items[item.id] ?? [])] })); }, "AI fact-check suggestion saved. Review the evidence before updating status.")} onSave={status => void run(() => contentApi.reviewClaim(item.id, status, claimNotes[item.id] ?? item.reviewer_notes), value => setClaims(rows => rows.map(row => row.id === item.id ? value as Claim : row)), "Claim review saved.")} />)}</div>}</div>}
     {tab === "Script" && <div className="content-panel"><div className="content-section-heading"><div><h2>Script editor</h2><p>Save or regenerate versions, then approve sections before using them as narration sources.</p></div><div className="content-actions"><label className="session-picker"><span>Saved scripts</span><select value={script?.id ?? ""} onChange={event => { const saved = scripts.find(item => item.id === Number(event.target.value)); if (saved) void openScript(saved); }}><option value="" disabled>Select script</option>{scripts.map(item => <option key={item.id} value={item.id}>{item.title} · #{item.id}</option>)}</select></label><button className="primary-button" onClick={() => project && void run(() => contentApi.generateScript(project.id, session?.id ?? null), async value => { const saved = value as ScriptDocument; setScript(saved); setScripts(items => [saved, ...items]); setVersions(await contentApi.versions(saved.id)); }, "Script generated and saved.")} disabled={busy || !providers.ai_available}>{busy ? "Generating…" : "Generate script"}</button></div></div>{script ? <><div className="version-strip"><strong>{script.title}</strong><span>{versions.length} saved versions</span><button className="text-button" onClick={() => setSuccess(versions.map(v => `v${v.version_number}: ${v.change_note}`).join(" · ") || "No versions saved yet.")}>Version history</button></div><div className="script-sections">{activeScriptSections.map(section => <article className="script-section" key={section.id}><div className="script-section-heading"><div><span>SECTION {String(section.position + 1).padStart(2, "0")}</span><h3>{section.title}</h3><small className={`approval-state${section.approved ? " approved" : ""}`}>{section.approved ? "Approved narration source" : "Not approved for narration"}</small></div><div><button className="secondary-button" disabled={busy || !providers.ai_available} onClick={() => void regenerateSection(section.section_key)}>Regenerate section</button><button className="secondary-button" disabled={busy} onClick={() => void saveSection(section.section_key)}>Save section</button><button className={section.approved ? "secondary-button approval-button approved" : "secondary-button approval-button"} disabled={busy} onClick={() => void setSectionApproval(section.section_key, !section.approved)}>{section.approved ? "Revoke approval" : "Approve for narration"}</button></div></div><textarea aria-label={`${section.title} script text`} value={draftSections[section.section_key] ?? section.content} onChange={event => setDraftSections(current => ({ ...current, [section.section_key]: event.target.value }))} maxLength={12000} rows={Math.max(5, Math.min(14, Math.ceil((section.content.length || 1) / 90)))} /></article>)}</div></> : <div className="content-empty"><h3>No script saved</h3><p>Generate a script from the latest research. The selected project language and duration are included.</p></div>}</div>}
-    {tab === "Storyboard" && <div className="content-panel"><div className="content-section-heading"><div><h2>Storyboard</h2><p>Scene schema version 1.1. Each scene points back to its script section and research references.</p></div><div className="content-actions"><label className="session-picker"><span>Saved boards</span><select value={storyboard?.id ?? ""} onChange={event => void chooseStoryboard(Number(event.target.value))}><option value="" disabled>Select storyboard</option>{storyboards.map(item => <option key={item.id} value={item.id}>Storyboard #{item.id} · {item.scenes.length} scenes</option>)}</select></label><button className="primary-button" onClick={() => script && void run(() => contentApi.generateStoryboard(script.id), board => { const saved = board as Storyboard; setStoryboard(saved); setStoryboards(items => [saved, ...items]); setDraftScenes({}); }, "Storyboard generated and saved.")} disabled={busy || !script || !providers.ai_available}>{busy ? "Generating…" : "Generate storyboard"}</button></div></div>{storyboard ? <div className="scene-list">{storyboard.scenes.map(scene => <SceneEditor key={scene.id} scene={draftScenes[scene.id] ?? scene} sections={script?.sections ?? []} busy={busy} onChange={next => setDraftScenes(rows => ({ ...rows, [scene.id]: next }))} onSave={() => void saveScene(draftScenes[scene.id] ?? scene)} />)}</div> : <div className="content-empty"><h3>No storyboard yet</h3><p>Generate one from a saved script.</p><button className="secondary-button" onClick={() => setTab("Script")}>Open script editor</button></div>}</div>}
+    {tab === "Storyboard" && <div className="content-panel"><div className="content-section-heading"><div><h2>Storyboard</h2><p>Scene schema version 1.1. Each scene points back to its script section and research references.</p></div><div className="content-actions"><label className="session-picker"><span>Saved boards</span><select value={storyboard?.id ?? ""} onChange={event => void chooseStoryboard(Number(event.target.value))}><option value="" disabled>Select storyboard</option>{storyboards.map(item => <option key={item.id} value={item.id}>{item.title || `Storyboard #${item.id}`} · {item.scenes.length} {item.scenes.length === 1 ? "scene" : "scenes"}</option>)}</select></label><button className="secondary-button" onClick={() => setCreatingBoard(true)} disabled={busy || creatingBoard || boardsState !== "ready"}>New storyboard</button><button className="primary-button" onClick={() => script && void run(() => contentApi.generateStoryboard(script.id), board => { const saved = board as Storyboard; setStoryboard(saved); setStoryboards(items => [saved, ...items]); setDraftScenes({}); }, "Storyboard generated and saved.")} disabled={busy || !script || !providers.ai_available}>{busy ? "Generating…" : "Generate storyboard"}</button></div></div>
+      {!providers.ai_available && <p className="content-note">AI generation needs provider credentials. You can create storyboards and scenes yourself without them.</p>}
+      {creatingBoard && <StoryboardForm busy={busy} onSubmit={createStoryboard} onCancel={() => setCreatingBoard(false)} />}
+      {boardsState === "loading" ? <div role="status" className="content-loading">Loading storyboards…</div> : boardsState === "error" ? <div className="content-empty"><h3>Storyboards could not be loaded</h3><button className="secondary-button" onClick={() => { setError(""); setBoardsRevision(value => value + 1); }}>Retry</button></div> : storyboard ? <div className="scene-list"><StoryboardForm key={storyboard.id} initial={storyboard} busy={busy} onSubmit={details => saveStoryboardDetails(storyboard, details)} />{storyboard.scenes.length === 0 && <div className="content-empty"><h3>No scenes yet</h3><p>Add the first scene to this storyboard.</p></div>}{storyboard.scenes.map(scene => <SceneEditor key={scene.id} scene={draftScenes[scene.id] ?? scene} sections={script?.sections ?? []} busy={busy} onChange={next => setDraftScenes(rows => ({ ...rows, [scene.id]: next }))} onSave={() => void saveScene(draftScenes[scene.id] ?? scene)} />)}<NewSceneForm key={`new-${storyboard.id}`} busy={busy} onSubmit={scene => addScene(storyboard, scene)} /></div> : !creatingBoard && <div className="content-empty"><h3>No storyboard yet</h3><p>Create one yourself, or generate one from a saved script. If this project has no script, a blank one is added to hold the storyboard.</p><div className="content-actions storyboard-empty-actions"><button className="primary-button" onClick={() => setCreatingBoard(true)} disabled={busy}>Create storyboard manually</button><button className="secondary-button" onClick={() => setTab("Script")}>Open script editor</button></div></div>}</div>}
     {tab === "Narration" && <div className="content-panel"><div className="content-section-heading"><div><h2>Narration preparation</h2><p>Sentence segments inherit scene associations. Duration is an estimate based on the selected speech rate.</p></div><div className="content-actions"><label className="form-field rate-field"><span>Words per minute</span><input type="number" min={80} max={250} value={speechRate} onChange={event => setSpeechRate(Number(event.target.value))} /></label><button className="primary-button" onClick={() => storyboard && void run(() => contentApi.prepareNarration(storyboard.id, speechRate), result => setNarration((result as { segments: NarrationSegment[] }).segments), "Narration segments prepared.")} disabled={busy || !storyboard}>{busy ? "Preparing…" : "Prepare narration"}</button></div></div>{narration.length ? <div className="narration-list">{narration.map((item, index) => <article className="narration-item" key={`${item.scene_id}-${item.segment_number}`}><div><span>SCENE {item.scene_number ?? storyboard?.scenes.find(scene => scene.id === item.scene_id)?.scene_number} · SENTENCE {item.segment_number}</span><strong>{item.estimated_duration_seconds.toFixed(1)} sec</strong></div><textarea aria-label={`Narration segment ${index + 1}`} value={draftNarration[item.id ?? index] ?? item.text} onChange={event => setDraftNarration(current => ({ ...current, [item.id ?? index]: event.target.value }))} rows={3} /><button className="secondary-button" disabled={busy || item.id === undefined} onClick={() => { if (item.id === undefined) return; const segmentId = item.id; void run(() => contentApi.saveNarration(segmentId, draftNarration[segmentId] ?? item.text, speechRate), updated => setNarration(rows => rows.map(row => row.id === (updated as NarrationSegment).id ? updated as NarrationSegment : row)), "Narration segment saved."); }}>Save segment</button></article>)}</div> : <div className="content-empty"><h3>No narration segments</h3><p>Prepare narration after generating a storyboard. Sentence boundaries and punctuation are preserved.</p></div>}</div>}
   </section>;
 }

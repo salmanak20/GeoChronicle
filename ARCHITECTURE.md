@@ -41,9 +41,23 @@ Never place provider secrets in source code, frontend bundles, project documents
 
 ## Maps and media rendering
 
-Map scenes will use MapLibre GL with validated GeoJSON and documented geographic datasets. The backend will coordinate scene and narration assets and invoke FFmpeg locally for composition, audio mixing, subtitle integration, and export. Use FFprobe to inspect inputs and validate completed outputs. Invoke media tools with argument arrays (not interpolated shell commands), validate paths and options, capture progress, and surface actionable errors without logging sensitive data.
+### Mapping technology decision (Phase 5)
 
-Map capture, scene timing, codecs, export presets, and dataset licensing will be decided and tested during media-focused milestones. No renderer or media pipeline exists yet.
+Phase 5 evaluated **MapLibre GL JS** (`maplibre-gl` 6.19.0, BSD-3-Clause), **Leaflet** (`leaflet` 1.9.4, BSD-2-Clause), and custom SVG/Canvas renderers against Tauri WebView2 compatibility, offline support, low-RAM/integrated-graphics performance, dependency footprint, CSP safety, and maintainability:
+
+- **Selected library:** **Leaflet 1.9.4** (`BSD-2-Clause`) with `@types/leaflet` (`MIT`) for the interactive Phase 5 Geographic Workspace.
+- **Why Leaflet over MapLibre GL JS:**
+  1. **Integrated graphics & low RAM:** Leaflet renders via DOM/SVG/HTML5 Canvas (`preferCanvas` supported) without requiring a WebGL2 context, avoiding GPU memory spikes and WebGL context loss on low-RAM Windows 11 integrated-graphics systems.
+  2. **Tauri WebView2 & CSP compatibility:** Leaflet has zero runtime dependencies (`3.74 MB` unpacked vs `30.09 MB` and 20 transitive dependencies for `maplibre-gl`) and requires no `blob:` Web Workers or `'unsafe-eval'` CSP relaxations.
+  3. **Offline-first local data:** Pairs cleanly with bundled **Natural Earth 1:110m Admin 0 Countries** reference GeoJSON (Public Domain, simplified to ~200 KB) for instant offline country/continent rendering and boundary selection without undocumented or unrestricted tile services.
+  4. **Explicit lifecycle cleanup:** Map instances and layer groups are torn down deterministically (`map.remove()`) on scene switches and component unmount to prevent listener/DOM leaks.
+- **Trade-offs & online/offline boundaries:** Leaflet is a 2D map engine and does not natively render 3D `bearing` rotation or `pitch` tilt. `GeoScene` still validates and persists `bearing` (`-180` to `180`) and `pitch` (`0` to `85`) for camera metadata and future rendering phases (such as MapLibre GL or FFmpeg scene composition in later milestones). Online raster tile layers are strictly optional/opt-in (off by default); when an optional tile URL fails or the app is offline, the workspace surfaces a clear status notice and falls back to the local Natural Earth vector base map.
+
+### Media rendering (planned)
+
+The backend will coordinate scene and narration assets and invoke FFmpeg locally for composition, audio mixing, subtitle integration, and export. Use FFprobe to inspect inputs and validate completed outputs. Invoke media tools with argument arrays (not interpolated shell commands), validate paths and options, capture progress, and surface actionable errors without logging sensitive data.
+
+Map capture, scene timing, codecs, export presets, and video rendering pipelines belong to later media-focused milestones. No FFmpeg renderer or video export pipeline exists yet.
 
 ## Security and operations
 
@@ -62,6 +76,14 @@ The local API authentication, fixed-origin Tauri IPC, credential handling, and r
 Authenticated `/api/v1/content` routes provide research-session status and provenance, claims linked to sources, reviewer decisions, AI fact-check suggestions (which never change verification status), structured script versions, section edits and approvals, storyboard scenes with project-scoped source/claim IDs, and narration segmentation. The UI calls these through explicit typed Rust commands; it cannot select arbitrary backend URLs or access the launch token. Startup migrates the schema and marks interrupted research sessions failed. Script edits revoke section approval and delete dependent narration. Narration is eligible only when a scene points to an approved script section.
 
 External provider requests have configured timeouts and response-size bounds. Search sends the topic; the AI adapter receives that topic and returned excerpts. Results are persisted locally in SQLite. Secrets stay in the OS credential store and are never accepted from the React configuration form.
+
+## Phase 5 geographic workspace
+
+Geographic scenes, places, markers, routes, regions, and layers are stored in the existing SQLite database and owned by a project. React calls explicit Tauri commands; Rust validates command inputs and forwards authenticated requests to `/api/v1/geo`; Python services validate coordinates, GeoJSON, ownership, and linked storyboard/research records before writing. The workspace uses Leaflet and bundled Natural Earth 1:110m boundaries, with no online tile dependency.
+
+Route editing supports ordered `[longitude, latitude]` draft points, map-click append or insertion after a selected point, a dashed live preview, point removal, and JSON editing. Layers store visibility and ordering; lock state and optional marker layer assignments persist in the database. Backend checks protect markers assigned to locked layers and prevent edits to or reordering of locked layers. Geographic scenes store camera center and zoom and can be associated with a storyboard scene from the same project. Migrations `0004`–`0008` create geographic structures and repair missing fields in older Phase 4 databases without replacing rows.
+
+Storyboards can be written by hand as well as generated. Every storyboard still belongs to a script, which is what ties it to a project: `POST /api/v1/projects/{project_id}/storyboards` uses the requested script, otherwise the project's most recently updated one, and otherwise creates a script whose sections are all blank. It never contacts an AI provider. Storyboard updates and scene creation require a `project_id` that owns the storyboard and return 404 otherwise; the desktop also sends it when editing a scene. Migration `0009_storyboard_details` adds nullable `title` and `description` columns to `storyboards`; generated storyboards leave them empty and appear by number.
 
 ## Phase 2 implementation (local development)
 

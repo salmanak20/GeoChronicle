@@ -28,6 +28,8 @@ class Project(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC), server_default=func.now())
     research_sessions: Mapped[list["ResearchSession"]] = relationship(back_populates="project", cascade="all, delete-orphan")
     scripts: Mapped[list["ScriptDocument"]] = relationship(back_populates="project", cascade="all, delete-orphan")
+    geo_places: Mapped[list["GeoPlace"]] = relationship("GeoPlace", back_populates="project", cascade="all, delete-orphan")
+    geo_scenes: Mapped[list["GeoScene"]] = relationship("GeoScene", back_populates="project", cascade="all, delete-orphan")
 
 
 class ResearchSession(Base):
@@ -155,6 +157,8 @@ class Storyboard(Base):
     __tablename__ = "storyboards"
     id: Mapped[int] = mapped_column(primary_key=True)
     script_id: Mapped[int] = mapped_column(ForeignKey("script_documents.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str | None] = mapped_column(String(200))
+    description: Mapped[str | None] = mapped_column(Text)
     schema_version: Mapped[str] = mapped_column(String(12), nullable=False, default="1.0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     script: Mapped[ScriptDocument] = relationship(back_populates="storyboards")
@@ -190,6 +194,168 @@ class NarrationSegment(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     estimated_duration_seconds: Mapped[float] = mapped_column(Float(), nullable=False)
     scene: Mapped[StoryboardScene] = relationship(back_populates="narration_segments")
+
+
+class GeoPlace(Base):
+    __tablename__ = "geo_places"
+    __table_args__ = (
+        CheckConstraint("latitude >= -90 AND latitude <= 90", name="ck_geo_places_lat"),
+        CheckConstraint("longitude >= -180 AND longitude <= 180", name="ck_geo_places_lon"),
+        CheckConstraint("place_type IN ('city','country','region','landmark','strategic','other')", name="ck_geo_places_type"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    claim_id: Mapped[int | None] = mapped_column(ForeignKey("claims.id", ondelete="SET NULL"), nullable=True)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("research_sources.id", ondelete="SET NULL"), nullable=True)
+    name: Mapped[str] = mapped_column(String(300), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    latitude: Mapped[float] = mapped_column(Float(), nullable=False)
+    longitude: Mapped[float] = mapped_column(Float(), nullable=False)
+    country: Mapped[str | None] = mapped_column(String(120))
+    place_type: Mapped[str] = mapped_column(String(32), nullable=False, default="other")
+    meta: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    project: Mapped["Project"] = relationship("Project", back_populates="geo_places")
+    claim: Mapped["Claim | None"] = relationship("Claim")
+    source: Mapped["ResearchSource | None"] = relationship("ResearchSource")
+    markers: Mapped[list["GeoMarker"]] = relationship(back_populates="place", passive_deletes=True)
+    regions: Mapped[list["GeoRegion"]] = relationship(back_populates="place", passive_deletes=True)
+
+
+class GeoMarker(Base):
+    __tablename__ = "geo_markers"
+    __table_args__ = (
+        CheckConstraint("latitude >= -90 AND latitude <= 90", name="ck_geo_markers_lat"),
+        CheckConstraint("longitude >= -180 AND longitude <= 180", name="ck_geo_markers_lon"),
+        CheckConstraint("category IN ('capital','city','military','economic','cultural','event','route_point','other')", name="ck_geo_markers_category"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scene_id: Mapped[int] = mapped_column(ForeignKey("geo_scenes.id", ondelete="CASCADE"), index=True)
+    layer_id: Mapped[int | None] = mapped_column(ForeignKey("geo_layers.id", ondelete="SET NULL"), nullable=True, index=True)
+    place_id: Mapped[int | None] = mapped_column(ForeignKey("geo_places.id", ondelete="SET NULL"), nullable=True, index=True)
+    claim_id: Mapped[int | None] = mapped_column(ForeignKey("claims.id", ondelete="SET NULL"), nullable=True)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("research_sources.id", ondelete="SET NULL"), nullable=True)
+    label: Mapped[str] = mapped_column(String(300), nullable=False)
+    latitude: Mapped[float] = mapped_column(Float(), nullable=False)
+    longitude: Mapped[float] = mapped_column(Float(), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="other")
+    color: Mapped[str] = mapped_column(String(16), nullable=False, default="#e74c3c")
+    size: Mapped[int] = mapped_column(nullable=False, default=10)
+    visible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    icon: Mapped[str | None] = mapped_column(String(80))
+    scene: Mapped["GeoScene"] = relationship(back_populates="markers")
+    layer: Mapped["GeoLayer | None"] = relationship("GeoLayer")
+    place: Mapped["GeoPlace | None"] = relationship(back_populates="markers")
+    claim: Mapped["Claim | None"] = relationship("Claim")
+    source: Mapped["ResearchSource | None"] = relationship("ResearchSource")
+
+
+class GeoRoute(Base):
+    __tablename__ = "geo_routes"
+    __table_args__ = (
+        CheckConstraint("route_type IN ('military','trade','migration','political','historical','custom')", name="ck_geo_routes_type"),
+        CheckConstraint("line_style IN ('solid','dashed','dotted')", name="ck_geo_routes_line_style"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scene_id: Mapped[int] = mapped_column(ForeignKey("geo_scenes.id", ondelete="CASCADE"), index=True)
+    claim_id: Mapped[int | None] = mapped_column(ForeignKey("claims.id", ondelete="SET NULL"), nullable=True)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("research_sources.id", ondelete="SET NULL"), nullable=True)
+    name: Mapped[str] = mapped_column(String(300), nullable=False)
+    route_type: Mapped[str] = mapped_column(String(32), nullable=False, default="custom")
+    direction: Mapped[str | None] = mapped_column(String(16))
+    color: Mapped[str] = mapped_column(String(16), nullable=False, default="#3498db")
+    width: Mapped[int] = mapped_column(nullable=False, default=2)
+    line_style: Mapped[str] = mapped_column(String(16), nullable=False, default="solid")
+    points: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    animation_meta: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    scene: Mapped["GeoScene"] = relationship(back_populates="routes")
+    claim: Mapped["Claim | None"] = relationship("Claim")
+    source: Mapped["ResearchSource | None"] = relationship("ResearchSource")
+
+
+class GeoRegion(Base):
+    __tablename__ = "geo_regions"
+    __table_args__ = (
+        CheckConstraint(
+            "region_type IN ('country','administrative','historical_territory','disputed_territory','custom')",
+            name="ck_geo_regions_type",
+        ),
+        CheckConstraint(
+            "boundary_status IN ('reference','historical','disputed','illustrative')",
+            name="ck_geo_regions_boundary_status",
+        ),
+        CheckConstraint("fill_opacity >= 0.0 AND fill_opacity <= 1.0", name="ck_geo_regions_fill_opacity"),
+        CheckConstraint("stroke_width >= 0 AND stroke_width <= 20", name="ck_geo_regions_stroke_width"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scene_id: Mapped[int] = mapped_column(ForeignKey("geo_scenes.id", ondelete="CASCADE"), index=True)
+    place_id: Mapped[int | None] = mapped_column(ForeignKey("geo_places.id", ondelete="SET NULL"), nullable=True, index=True)
+    claim_id: Mapped[int | None] = mapped_column(ForeignKey("claims.id", ondelete="SET NULL"), nullable=True)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("research_sources.id", ondelete="SET NULL"), nullable=True)
+    name: Mapped[str] = mapped_column(String(300), nullable=False)
+    region_type: Mapped[str] = mapped_column(String(32), nullable=False, default="custom")
+    boundary_status: Mapped[str] = mapped_column(String(32), nullable=False, default="reference")
+    description: Mapped[str | None] = mapped_column(Text)
+    geojson: Mapped[dict] = mapped_column(JSON, nullable=False)
+    fill_color: Mapped[str] = mapped_column(String(16), nullable=False, default="#c4a568")
+    fill_opacity: Mapped[float] = mapped_column(Float(), nullable=False, default=0.28)
+    stroke_color: Mapped[str] = mapped_column(String(16), nullable=False, default="#c4a568")
+    stroke_width: Mapped[int] = mapped_column(nullable=False, default=2)
+    visible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    scene: Mapped["GeoScene"] = relationship(back_populates="regions")
+    place: Mapped["GeoPlace | None"] = relationship(back_populates="regions")
+    claim: Mapped["Claim | None"] = relationship("Claim")
+    source: Mapped["ResearchSource | None"] = relationship("ResearchSource")
+
+
+class GeoLayer(Base):
+    __tablename__ = "geo_layers"
+    __table_args__ = (
+        CheckConstraint("layer_type IN ('base','markers','routes','regions','labels','custom')", name="ck_geo_layers_type"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scene_id: Mapped[int] = mapped_column(ForeignKey("geo_scenes.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    layer_type: Mapped[str] = mapped_column(String(32), nullable=False, default="custom")
+    visible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    ordering: Mapped[int] = mapped_column(nullable=False, default=0)
+    opacity: Mapped[float] = mapped_column(Float(), nullable=False, default=1.0)
+    style_config: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    scene: Mapped["GeoScene"] = relationship(back_populates="layers")
+
+
+class GeoScene(Base):
+    __tablename__ = "geo_scenes"
+    __table_args__ = (
+        CheckConstraint("center_lat >= -90 AND center_lat <= 90", name="ck_geo_scenes_lat"),
+        CheckConstraint("center_lon >= -180 AND center_lon <= 180", name="ck_geo_scenes_lon"),
+        CheckConstraint("zoom >= 0 AND zoom <= 22", name="ck_geo_scenes_zoom"),
+        CheckConstraint("aspect_ratio IN ('16:9','4:3','1:1','9:16','21:9')", name="ck_geo_scenes_aspect"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    storyboard_scene_id: Mapped[int | None] = mapped_column(ForeignKey("storyboard_scenes.id", ondelete="SET NULL"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(300), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    center_lat: Mapped[float] = mapped_column(Float(), nullable=False, default=20.0)
+    center_lon: Mapped[float] = mapped_column(Float(), nullable=False, default=0.0)
+    zoom: Mapped[float] = mapped_column(Float(), nullable=False, default=2.0)
+    bearing: Mapped[float] = mapped_column(Float(), nullable=False, default=0.0)
+    pitch: Mapped[float] = mapped_column(Float(), nullable=False, default=0.0)
+    aspect_ratio: Mapped[str] = mapped_column(String(8), nullable=False, default="16:9")
+    schema_version: Mapped[str] = mapped_column(String(12), nullable=False, default="1.0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    project: Mapped["Project"] = relationship("Project", back_populates="geo_scenes")
+    storyboard_scene: Mapped["StoryboardScene | None"] = relationship("StoryboardScene")
+    markers: Mapped[list["GeoMarker"]] = relationship(back_populates="scene", cascade="all, delete-orphan")
+    routes: Mapped[list["GeoRoute"]] = relationship(back_populates="scene", cascade="all, delete-orphan")
+    regions: Mapped[list["GeoRegion"]] = relationship(back_populates="scene", cascade="all, delete-orphan")
+    layers: Mapped[list["GeoLayer"]] = relationship(back_populates="scene", cascade="all, delete-orphan", order_by="GeoLayer.ordering")
 
 
 class ApplicationSettings(Base):

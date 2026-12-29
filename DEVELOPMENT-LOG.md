@@ -172,3 +172,116 @@ Known limitations: the native release is unbundled and does not carry the Python
 Validation: backend `.venv\Scripts\python.exe -m pytest -q` — 44 passed, one upstream deprecation warning; disposable SQLite `alembic upgrade head` and `alembic check` — passed, no new operations detected; frontend `npm test -- --reporter=dot` — 9 passed; `npm run typecheck` and `npm run build` — passed; `npm audit --audit-level=low` — 0 vulnerabilities; Rust `cargo fmt -- --check`, `cargo check`, `cargo test` — passed (23 unit tests and 2 backend lifecycle integration tests). Native Tauri dev startup showed `Backend connected · DB ready` and the empty local project workspace using a temporary database. No external provider credentials were configured, so remote research was not exercised end-to-end; adapter behavior is covered by deterministic tests.
 
 Known limitations: no image/speech synthesis, map workspace, video timeline/rendering, or packaged Python sidecar. Real provider availability depends on user-supplied credentials and network connectivity. The development-only Python backend remains unbundled in release builds.
+
+## Phase 5 — Geographic Visualization continuation (2026-11-26)
+
+**Status: In progress.** Recovered the existing uncommitted geographic backend and Tauri work without changing the Phase 4 commit. Fixed layer reorder response ordering and the project-isolation test invocation. Added migration `0006_geo_layer_locking`, persisted marker layer assignments, and backend enforcement preventing marker mutations and protected layer changes while locked. The React workspace includes place CRUD, marker selection/edit/delete, route JSON and map-click point insertion with a live preview and draft point removal, GeoJSON region CRUD, layer create/rename/delete/visibility/reorder/lock, storyboard association, scene create/rename/delete, and camera persistence. Added Rust IPC commands and project-scoped query forwarding.
+
+Validation update: backend `pytest -q` — 60 passed with one upstream Starlette deprecation warning; frontend `npm test -- --run` — 19 passed; frontend `npm run build` — passed with the existing bundle-size warning; Rust `cargo fmt -- --check`, `cargo check`, and `cargo test` — passed (30 unit and 2 backend lifecycle tests); `git diff --check` — passed. The no-bundle Tauri build is being rerun after the final UI locking change.
+
+Native acceptance record (Windows Tauri app, 2026-11-26): backend startup and DB readiness passed; startup migrations advanced the existing database to `0008_script_section_approval` and repaired the missing Phase 4 columns without losing the temporary test project. The Geographic Workspace opened with the offline Natural Earth map and without the former context API 500. In the temporary project, scene creation/rename, place create/edit/delete, marker create/select/edit/delete, route map-click points, live preview, insertion between points, draft point removal, route save/edit/delete, and region create/edit/delete were observed. A locked marker layer rejected marker creation with “Unlock the marker layer before adding markers.” A locked layer’s visibility and reorder controls were disabled, rename/delete controls were disabled, and backend reorder returned HTTP 409 while any layer was locked. A custom layer was created, renamed, hidden, reordered, and locked. After closing and restarting the release executable, the scene, route (before its later test deletion), zoom 4.0 and panned camera, layer order/visibility, and both layer lock states were restored. The app displayed the expected locked indicators and disabled controls after restart.
+
+Acceptance still has one native integration blocker: no storyboard scene exists in the temporary project, and Content Studio cannot create one without a saved script; its generation flow requires unconfigured AI provider credentials. Therefore storyboard association and disassociation were not exercised in the native app. Cross-project isolation passed in `test_project_isolation_across_all_resources`, but a second native project was not created. The Phase 5 native acceptance gate is incomplete, so no final Phase 5 commit or push has been made.
+
+Cleanup: deleted only the dedicated Phase 5 acceptance project in the native Projects screen after the walkthrough; GeoChronicle now reports zero projects. The database schema repairs and all source changes remain in the workspace.
+
+## Phase 5 Final Acceptance Closure Pass (2026-11-26)
+
+**Status: PARTIAL (Blocked on Native Storyboard Scene Creation).**
+Preserved branch `main` at HEAD `93f91c7` and the Phase 4 commit `5d50235`. Executed the final acceptance walkthrough on the Windows release binary `apps/desktop/src-tauri/target/release/geochronicle.exe`.
+
+### Automated Regression Verification
+- **Frontend test suite (`npm test -- --run`):** PASS (19 passed across 3 test suites).
+- **Frontend production build (`npm run build`):** PASS (Vite production bundle generated in 306ms).
+- **Backend test suite (`pytest -q`):** PASS (60 passed, 1 upstream Starlette deprecation warning).
+- **Rust code formatting (`cargo fmt -- --check`):** PASS.
+- **Rust typecheck (`cargo check`):** PASS.
+- **Rust test suite (`cargo test`):** PASS (30 unit tests and 2 Python backend lifecycle integration tests passed).
+- **Tauri release executable build (`npm run tauri build -- --no-bundle`):** PASS (compiled release binary at `apps/desktop/src-tauri/target/release/geochronicle.exe`).
+- **Repository hygiene (`git diff --check`):** PASS (0 whitespace / formatting errors).
+
+### Native Desktop Verification
+Executed through the running release desktop application (`geochronicle.exe`) with WebView2 automation:
+1. **Restored native acceptance environment:** Created two dedicated test projects through the application UI:
+   - `Project A - Danube Corridor` (ID 1, Topic: "Danube River Geopolitics")
+   - `Project B - Baltic Maritime` (ID 2, Topic: "Baltic Sea Trade Routes")
+2. **Native project isolation:**
+   - In Project A: Created place `Vienna Danube` (48.2082, 16.3738), marker `Vienna Marker`, route `Danube Route A` (3 points), region `Danube Persistent Region`, custom layer `Historical Borders 1815`, and geographic scene `New map scene`.
+   - In Project B: Opened Geographic Workspace; verified 0 records from Project A appeared. Created Project B's own records: place `Gdansk Port B` (54.3520, 18.6466), marker `Gdansk Marker B`, route `Baltic Shipping Lane B` (2 points), region `Baltic Economic Zone B`, custom layer `Maritime Boundaries B`, and geographic scene `New map scene`.
+   - Repeatedly switched between Project A and Project B; verified strict isolation with zero cross-project leakage.
+   - Restarted `geochronicle.exe` and verified project isolation and layer/place/scene persistence across process lifecycle.
+3. **Region rendering & lifecycle:**
+   - Created valid GeoJSON polygon region `Danube Delta Region` (`{"type":"Polygon","coordinates":[[[10,10],[15,10],[15,15],[10,15],[10,10]]]}`).
+   - Verified UI confirmation "Region saved." and interactive management controls (`Edit Danube Delta Region`, `Delete Danube Delta Region`).
+   - Verified Leaflet map canvas rendering (width 1096, height 1054) and captured screenshot evidence (`region_rendering_initial.png`).
+   - Edited region to `Danube Delta Expanded` with updated coordinates; verified UI confirmation "Region updated." and updated controls (`region_rendering_edited.png`).
+   - Deleted region via UI and confirmed dialog; verified removal from DOM and map canvas (`region_rendering_deleted.png`).
+4. **Geographic scene deletion:**
+   - Created scene `Scene To Delete`, saved camera position, renamed to `Scene Renamed Prior To Delete` via scene name field blur.
+   - Verified renamed scene in scene selector list.
+   - Deleted scene via UI `Delete scene` button and confirmation dialog.
+   - Verified scene was removed immediately from scene list.
+   - Restarted `geochronicle.exe` and verified scene did not reappear. Database confirmed zero orphaned records.
+
+### Blocked Verification
+- **Storyboard Scene Association & Disassociation:**
+  - **Limitation:** Investigated whether an existing supported manual storyboard scene creation workflow is available in the application. In both the FastAPI backend (`services/backend/app/api/routes/content.py`), Tauri IPC layer (`apps/desktop/src-tauri/src/lib.rs`), and frontend (`apps/desktop/src/features/content/ContentWorkspace.tsx`), storyboard creation is strictly tied to `POST /api/v1/scripts/{script_id}/storyboards`, which delegates to `configured_ai_provider().generate_json(...)`.
+  - There is no UI button, form, or endpoint for manual storyboard or storyboard scene creation without AI provider credentials (`providers.ai_available`).
+  - The Geographic Workspace Storyboard link dropdown correctly displays "No association" when no storyboard scenes exist for the project.
+  - Captured UI evidence at `storyboard_ui_unsupported.png`.
+  - Per instructions, direct database insertion was not used to simulate a UI workflow, and this item is marked **BLOCKED**.
+
+### Git Handling
+In accordance with prompt instructions, because the storyboard scene association item remains BLOCKED by architectural lack of manual storyboard creation in Phase 4/5, the final Phase 5 commit was not created, all work was preserved, and no commits were amended or pushed. Branch remains `main` at `93f91c7`.
+
+## Phase 5 Storyboard Acceptance Closure (2026-12-29)
+
+**Status: PASS — COMPLETE.** This closes the storyboard association item marked BLOCKED in the 2026-11-26 entry above. The work was done on `main`, on top of `93f91c7`.
+
+### Findings
+
+- Storyboards could only be created by the AI generation route, so no storyboard scene could exist without provider credentials.
+- An interrupted earlier attempt had left the backend unable to start: `routes/content.py` imported a `SceneCreate` schema that did not exist. The frontend API also named two Tauri commands that did not exist.
+- Removing an association had never worked. The geographic scene update listed `storyboard_scene_id` as non-nullable, so `null` was always rejected with HTTP 422. The field is now clearable.
+- Edits to a storyboard scene disappeared from view when another saved storyboard was opened and then reopened, because only one of two client-side copies was updated. Both are now updated.
+
+### Changes
+
+- Manual storyboard creation and editing, manual scene creation, and project ownership checks on those routes; matching Tauri commands and Content Studio forms with loading, empty, error, and retry states.
+- A manual storyboard uses the project's script, or adds one with blank sections if none exists. No content is generated and no AI provider is contacted.
+- The Geographic Workspace groups storyboard scenes by storyboard, names the linked scene, and has a **Remove association** action.
+- Migration `0009_storyboard_details` adds nullable `title` and `description` columns to `storyboards`.
+
+### Automated checks
+
+- Backend `pytest`: 74 passed (14 new), one upstream Starlette deprecation warning.
+- Frontend `npm test`: 26 passed (7 new). `npm run typecheck` and `npm run build`: passed, with the existing bundle-size warning.
+- Rust `cargo fmt -- --check` and `cargo check`: passed. `cargo test`: 31 unit tests (1 new) and 2 backend lifecycle tests passed.
+- `npm run tauri build -- --no-bundle`: passed.
+- Migrations: upgrade, downgrade, and re-upgrade of a copy of the existing local database kept every row. `alembic check` is clean on a new database.
+
+### Native walkthrough
+
+Run in the release `geochronicle.exe` by sending mouse and keyboard input to its WebView2 window. It used a copy of the local database through `GEOCHRONICLE_DATABASE_URL`, so the real database was not modified. No AI provider was configured.
+
+1. Created a temporary project; **Generate storyboard** was disabled.
+2. Created a storyboard with a title and description.
+3. Added a scene, then edited the scene title and storyboard title.
+4. Created a geographic scene; its picker listed only this project's storyboard scene.
+5. Associated the storyboard scene.
+6. Closed the window normally and restarted.
+7. The association, storyboard, and scene edits were all restored.
+8. Removed the association.
+9. Closed and restarted again.
+10. The association was still removed, and the storyboard scene still existed.
+11. A second temporary project showed no storyboard and no linkable scene from the first.
+12. Deleted both temporary projects in the UI; the database returned to its original row counts with no foreign-key violations.
+
+Places, markers, routes, regions, and layers were not repeated natively in this pass; their automated tests pass and their native results are in the entries above.
+
+### Known limitations
+
+- Storyboards and scenes cannot be deleted or reordered individually; deleting the project removes them.
+- Content Studio lists the 20 newest storyboards of the selected script, and the map picker lists up to 200 scenes per project.
+- Phase 4 routes that read a script or storyboard by ID are not project-scoped at the API. The desktop only requests IDs belonging to the open project.
+- Databases created with an early version of migration `0003` report nullability differences on nine Phase 4 timestamp columns under `alembic check`. This predates Phase 5 storyboard work and does not affect the new columns.

@@ -44,6 +44,14 @@ These rules apply to the implemented Phase 1–4 foundation and later phases. Th
 
 ## Security and privacy
 
+### Geographic visualization (Phase 5)
+
+- Geographic records are project-scoped and must only be accessed through authenticated Rust IPC. Keep GeoJSON validation and ownership checks in the backend; React is not an authority for access control.
+- The offline reference map uses Natural Earth 1:110m public-domain GeoJSON. Preserve its attribution and describe those boundaries as general reference data, not as historical or disputed borders.
+- Keep route draft points ordered as `[longitude, latitude]`; map clicks must update the dashed preview, and the draft list must support selection, insertion after a point, and removal without leaving stale map layers.
+- Treat SQLite databases as persistent user data. Repair historical schema drift only with forward migrations that preserve existing rows and use safe defaults for newly required values.
+- Do not describe Phase 5 as complete until region editing, full resource CRUD, layer ordering and locking, storyboard association, and the native acceptance walkthrough have each been verified.
+
 - Never hardcode API keys, tokens, passwords, or private certificates. Never commit `.env` files or credentials.
 - Use Windows Credential Manager via keyring for provider secrets; expose only provider selection and non-secret settings to the frontend.
 - Do not log credentials, authorization headers, private prompts, or sensitive user data. Redact exceptions from external providers before logging.

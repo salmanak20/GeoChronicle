@@ -16,7 +16,8 @@ from app.db.session import get_session
 from app.models import (Claim, ClaimSource, FactCheckResult, NarrationSegment, Project, ProviderConfiguration, ResearchSession, ResearchSource,
                         ScriptDocument, ScriptSection, ScriptVersion, Storyboard, StoryboardScene)
 from app.schemas.content import (ClaimOut, ClaimReview, NarrationConfig, NarrationSegmentUpdate, ResearchStart, ResearchStatus,
-                                 ProviderConfigurationUpdate, SceneUpdate, ScriptGenerate, SectionApproval, SectionUpdate, SourceOut)
+                                 ProviderConfigurationUpdate, SceneCreate, SceneUpdate, ScriptGenerate, SectionApproval, SectionUpdate, SourceOut,
+                                 StoryboardCreate, StoryboardDetails)
 from app.services.content import ResearchOrchestrator, SECTION_ORDER, clean_script_sections, persist_research, segment_narration
 from app.services.providers import ProviderUnavailable, configured_ai_provider, configured_search_provider
 
@@ -24,6 +25,7 @@ router = APIRouter(dependencies=[Depends(authorize)])
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="geochronicle-content")
 _starting: set[int] = set()
 _starting_lock = Lock()
+MAX_SCENES_PER_STORYBOARD = 100
 
 
 def _missing(kind: str) -> HTTPException:
@@ -91,6 +93,18 @@ def _scene_out(scene: StoryboardScene) -> dict[str, Any]:
             "description": scene.description, "duration_seconds": scene.duration_seconds, "visual_direction": scene.visual_direction,
             "historical_events": scene.historical_events, "geographic_references": scene.geographic_references,
             "claim_ids": scene.claim_ids, "source_ids": scene.source_ids, "transition_suggestion": scene.transition_suggestion}
+
+
+def _storyboard_out(board: Storyboard) -> dict[str, Any]:
+    return {"id": board.id, "script_id": board.script_id, "title": board.title, "description": board.description,
+            "schema_version": board.schema_version, "scenes": [_scene_out(x) for x in board.scenes]}
+
+
+def _project_storyboard(db: Session, storyboard_id: int, project_id: int) -> Storyboard:
+    row = db.scalar(select(Storyboard).join(ScriptDocument).where(Storyboard.id == storyboard_id, ScriptDocument.project_id == project_id).options(selectinload(Storyboard.scenes)))
+    if row is None:
+        raise _missing("storyboard")
+    return row
 
 
 def _script_out(script: ScriptDocument) -> dict[str, Any]:
@@ -437,7 +451,52 @@ def generate_storyboard(script_id: int, db: Session = Depends(get_session)):
     db.add(board)
     db.commit()
     db.refresh(board)
-    return {"id": board.id, "script_id": script.id, "schema_version": board.schema_version, "scenes": [_scene_out(x) for x in board.scenes]}
+    return _storyboard_out(board)
+
+
+@router.post("/projects/{project_id}/storyboards", status_code=201)
+def create_manual_storyboard(project_id: int, payload: StoryboardCreate, db: Session = Depends(get_session)):
+    """Create an empty storyboard authored by the user. Never contacts an AI provider."""
+    project = db.get(Project, project_id)
+    if project is None:
+        raise _missing("project")
+    if payload.script_id is not None:
+        script = db.get(ScriptDocument, payload.script_id)
+        if script is None or script.project_id != project_id:
+            raise _missing("script")
+    else:
+        script = db.scalar(select(ScriptDocument).where(ScriptDocument.project_id == project_id).order_by(ScriptDocument.updated_at.desc(), ScriptDocument.id.desc()).limit(1))
+    if script is None:
+        # Every storyboard belongs to a script, so start a blank one the user can fill in later.
+        script = ScriptDocument(project_id=project_id, title=f"{project.name} script")
+        script.sections = [ScriptSection(**section) for section in clean_script_sections({})]
+        db.add(script)
+        db.flush()
+        _snapshot(db, script, "Blank script for manual storyboard")
+    board = Storyboard(script_id=script.id, title=payload.title, description=payload.description, schema_version="1.1")
+    db.add(board)
+    db.commit()
+    return _storyboard_out(_project_storyboard(db, board.id, project_id))
+
+
+@router.patch("/storyboards/{storyboard_id}")
+def update_storyboard(storyboard_id: int, payload: StoryboardDetails, project_id: int = Query(..., ge=1), db: Session = Depends(get_session)):
+    board = _project_storyboard(db, storyboard_id, project_id)
+    board.title, board.description = payload.title, payload.description
+    db.commit()
+    return _storyboard_out(board)
+
+
+@router.post("/storyboards/{storyboard_id}/scenes", status_code=201)
+def create_manual_scene(storyboard_id: int, payload: SceneCreate, project_id: int = Query(..., ge=1), db: Session = Depends(get_session)):
+    board = _project_storyboard(db, storyboard_id, project_id)
+    if len(board.scenes) >= MAX_SCENES_PER_STORYBOARD:
+        raise HTTPException(422, {"code": "scenes_limit", "message": f"A storyboard may not exceed {MAX_SCENES_PER_STORYBOARD} scenes."})
+    scene = StoryboardScene(storyboard_id=board.id, scene_number=max((x.scene_number for x in board.scenes), default=0) + 1, **payload.model_dump())
+    db.add(scene)
+    db.commit()
+    db.refresh(scene)
+    return _scene_out(scene)
 
 
 @router.get("/scripts/{script_id}/storyboards")
@@ -445,16 +504,18 @@ def list_storyboards(script_id: int, db: Session = Depends(get_session)):
     if db.get(ScriptDocument, script_id) is None:
         raise _missing("script")
     boards = db.scalars(select(Storyboard).where(Storyboard.script_id == script_id).options(selectinload(Storyboard.scenes)).order_by(Storyboard.id.desc()).limit(20)).all()
-    return [{"id": x.id, "script_id": x.script_id, "schema_version": x.schema_version, "scenes": [_scene_out(s) for s in x.scenes]} for x in boards]
+    return [_storyboard_out(x) for x in boards]
 
 
 @router.patch("/storyboard-scenes/{scene_id}")
-def update_scene(scene_id: int, payload: SceneUpdate, db: Session = Depends(get_session)):
+def update_scene(scene_id: int, payload: SceneUpdate, project_id: int | None = Query(None, ge=1), db: Session = Depends(get_session)):
     scene = db.get(StoryboardScene, scene_id)
     if scene is None:
         raise _missing("storyboard_scene")
     board = db.get(Storyboard, scene.storyboard_id)
     script = db.get(ScriptDocument, board.script_id) if board else None
+    if project_id is not None and (script is None or script.project_id != project_id):
+        raise _missing("storyboard_scene")
     research_id = script.research_session_id if script else None
     allowed_claims = set(db.scalars(select(Claim.id).where(Claim.session_id == research_id)).all()) if research_id else set()
     allowed_sources = set(db.scalars(select(ResearchSource.id).where(ResearchSource.session_id == research_id)).all()) if research_id else set()

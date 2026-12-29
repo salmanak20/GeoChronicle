@@ -3,14 +3,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { Dashboard } from "./features/dashboard/Dashboard";
 import { ProjectWorkspace } from "./features/projects/ProjectWorkspace";
 import { ContentWorkspace } from "./features/content/ContentWorkspace";
+import { GeoWorkspace } from "./features/geo/GeoWorkspace";
 import type { Project } from "./types/project";
 import "./App.css";
 
-type Page = "Dashboard" | "Projects" | "Content Studio" | "Create Video" | "Media Library" | "Templates" | "Settings";
+type Page = "Dashboard" | "Projects" | "Content Studio" | "Geographic Workspace" | "Create Video" | "Media Library" | "Templates" | "Settings";
 type BackendStatus = { state: "starting" | "ready" | "stopping" | "stopped" | "error"; database_ready: boolean; error: string | null };
 const navigation: { label: Page; icon: string }[] = [
   { label: "Dashboard", icon: "grid" }, { label: "Projects", icon: "folder" },
-  { label: "Content Studio", icon: "spark" },
+  { label: "Content Studio", icon: "spark" }, { label: "Geographic Workspace", icon: "layers" },
   { label: "Create Video", icon: "spark" }, { label: "Media Library", icon: "image" },
   { label: "Templates", icon: "layers" }, { label: "Settings", icon: "settings" },
 ];
@@ -51,9 +52,10 @@ function App() {
       {page === "Dashboard" && <Dashboard key={revision} onCreate={openNewProject} onOpenProject={openProject} onViewProjects={openProjects} />}
       {page === "Projects" && <ProjectWorkspace key={`${projectMode}:${projectId ?? "none"}`} initialView={projectMode} initialProjectId={projectId} onDataChanged={() => setRevision(value => value + 1)} onOpenContent={openContentForProject} />}
       {page === "Content Studio" && <ContentWorkspace key={projectId ?? "choose-project"} projectId={projectId} onSelectProject={openContentForProject} onBack={() => projectId ? openProject({ id: projectId } as Project) : openProjects()} />}
+      {page === "Geographic Workspace" && <GeoWorkspace key={projectId ?? "choose-project"} projectId={projectId} onBack={openProjects} />}
       {page === "Settings" && <Settings backend={backend} refresh={refreshBackend} retry={retryBackend} />}
-      {page !== "Dashboard" && page !== "Projects" && page !== "Settings" && <Placeholder page={page} onBack={() => goToPage("Dashboard")} onCreate={openNewProject} />}
-      <footer className="app-footer"><span><BrandMark /> GeoChronicle <i /> Local project workspace</span><span>PHASE 4 <b>·</b> CONTENT INTELLIGENCE</span></footer>
+      {page !== "Dashboard" && page !== "Projects" && page !== "Settings" && page !== "Content Studio" && page !== "Geographic Workspace" && <Placeholder page={page} onBack={() => goToPage("Dashboard")} onCreate={openNewProject} />}
+      <footer className="app-footer"><span><BrandMark /> GeoChronicle <i /> Local project workspace</span><span>PHASE 5 <b>·</b> GEOGRAPHIC VISUALIZATION</span></footer>
     </main>
   </div>;
 }
