@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import type { AiOverview, AiProvider, Backup, BackendStatus, DatabaseStatus, GenerationKind } from "../../types/studio";
+import type { AiModel, AiOverview, AiProvider, AiUsage, TextSettings, Backup, BackendStatus, DatabaseStatus, GenerationKind } from "../../types/studio";
 import { errorText, formatSize } from "../production/productionApi";
 import { choiceKey, modelOptions, STATUS_TEXT, studioApi } from "../studio/studioApi";
 import { backupDate, settingsApi } from "./settingsApi";
@@ -26,28 +26,46 @@ function Providers() {
   const load = useCallback(() => { setError(""); studioApi.providers().then(row => { if (row?.providers) setOverview(row); }).catch(reason => setError(errorText(reason))); }, []);
   useEffect(load, [load]);
   const update = async (task: () => Promise<AiOverview | void>) => { setError(""); try { const row = await task(); if (row) setOverview(row); else load(); return true; } catch (reason) { setError(errorText(reason)); return false; } };
-  return <div className="settings-status"><div className="section-heading"><div><h2>AI providers</h2><p>Use your own accounts. Keys are stored in {overview?.credential_store ?? "Windows Credential Manager"} and never shown again.</p></div></div>
+  const main = overview?.providers.find(provider => provider.id === "google");
+  return <div className="settings-status"><div className="section-heading"><div><h2>AI providers</h2><p>One Google Gemini key covers research, scripts, pictures, video, and narration. Keys are stored in {overview?.credential_store ?? "Windows Credential Manager"} and never shown again.</p></div></div>
     {error && <p className="settings-error" role="alert">{error}</p>}
     {overview?.credential_store_problem && <p className="settings-error" role="alert">{overview.credential_store_problem}</p>}
     {!overview && !error && <p role="status" className="settings-note">Loading providers…</p>}
-    {overview?.providers.map(provider => <ProviderCard key={provider.id} provider={provider} onChange={update} />)}
-    {overview && <div className="provider-card"><div className="provider-title"><div><strong>Tavily</strong><small>Web research in Content Studio</small></div><span className={`provider-state ${overview.research_key ? "ready" : "no_key"}`}>{overview.research_key ? "Key saved" : STATUS_TEXT.no_key}</span></div><KeyForm name="tavily" label="Tavily" hasKey={overview.research_key} onChange={update} /></div>}
+    {main && overview && <ProviderCard provider={main} onChange={update} text={overview.text} />}
+    {main && <Usage />}
+    {overview && <div className="provider-group"><h3>Optional providers</h3><p className="settings-note">Only needed if you prefer one of them for a task. Keys and choices you saved earlier still work.</p></div>}
+    {overview?.providers.filter(provider => provider !== main).map(provider => <ProviderCard key={provider.id} provider={provider} onChange={update} />)}
+    {overview && <div className="provider-card"><div className="provider-title"><div><strong>Tavily</strong><small>Optional · finds sources for research</small></div><span className={`provider-state ${overview.research_key ? "ready" : "no_key"}`}>{overview.research_key ? "Key saved" : STATUS_TEXT.no_key}</span></div><KeyForm name="tavily" label="Tavily" hasKey={overview.research_key} onChange={update} /></div>}
     {overview && <div className="provider-defaults"><h3>Preferred models</h3><p className="settings-note">Chosen first in AI Studio.</p><div className="field-grid">{KINDS.map(([kind, label]) => <label className="form-field" key={kind}><span>{label}</span><select value={overview.defaults[kind] ? choiceKey(overview.defaults[kind]!) : ""} onChange={event => { const [provider, model] = event.target.value.split("|"); void update(() => studioApi.setDefault(kind, model ? { provider, model } : null)); }}><option value="">First available</option>{modelOptions(overview, kind).map(option => <option key={option.key} value={option.key}>{option.provider.name} · {option.model.label}</option>)}</select></label>)}</div></div>}
   </div>;
 }
 
 type Update = (task: () => Promise<AiOverview | void>) => Promise<boolean>;
 
-function ProviderCard({ provider, onChange }: { provider: AiProvider; onChange: Update }) {
+function ProviderCard({ provider, onChange, text }: { provider: AiProvider; onChange: Update; text?: TextSettings }) {
   const [checking, setChecking] = useState(false), kinds = KINDS.filter(([kind]) => provider.models.some(model => model.kind === kind)).map(([, label]) => label);
+  const variable = provider.key_source && provider.key_source !== "saved" ? provider.key_source : null, seen = provider.last_check?.ok ? provider.last_check.models : null;
+  const limits = (model: { id: string; paid_only?: boolean }) => [model.paid_only ? "needs billing" : "", seen && !seen.includes(model.id) ? "not offered to this key" : ""];
   const check = async () => { setChecking(true); await onChange(() => studioApi.check(provider.id)); setChecking(false); };
-  return <div className="provider-card"><div className="provider-title"><div><strong>{provider.name}</strong><small>{kinds.join(" · ")}</small></div><span className={`provider-state ${provider.status}`}>{STATUS_TEXT[provider.status]}</span></div>
+  return <div className="provider-card"><div className="provider-title"><div><strong>{provider.name}</strong><small>{provider.id === "google" ? ["Main provider", "Text", ...kinds].join(" · ") : ["Optional", ...kinds].join(" · ")}</small></div><span className={`provider-state ${provider.status}`}>{STATUS_TEXT[provider.status]}</span></div>
     {provider.problem && <p className="settings-error">{provider.problem}</p>}
-    <KeyForm name={provider.credential} label={provider.name} hasKey={provider.has_key} onChange={onChange} />
-    <div className="provider-actions"><label className="check-field"><input type="checkbox" checked={provider.enabled} onChange={event => void onChange(() => studioApi.setEnabled(provider.id, event.target.checked))} /> Use this provider</label>{provider.has_key && <button className="secondary-button" disabled={checking} onClick={() => void check()}>{checking ? "Checking…" : "Check key"}</button>}</div>
+    <KeyForm name={provider.credential} label={provider.name} hasKey={provider.has_key && !variable} onChange={onChange} />
+    {variable && <p className="settings-note">Using the key from the environment variable {variable}. A key saved here takes its place.</p>}
+    <div className="provider-actions"><label className="check-field"><input type="checkbox" checked={provider.enabled} onChange={event => void onChange(() => studioApi.setEnabled(provider.id, event.target.checked))} /> Use this provider</label>{provider.has_key && <button className="secondary-button" disabled={checking} onClick={() => void check()}>{checking ? "Testing…" : "Test connection"}</button>}</div>
     {provider.last_check && <p className={provider.last_check.ok ? "settings-note" : "settings-error"} role="status">{provider.last_check.ok ? "The key was accepted" : provider.last_check.message}{provider.last_check.ok && provider.last_check.message ? `. ${provider.last_check.message}` : ""} · {new Date(provider.last_check.checked_at).toLocaleString()}</p>}
-    <details><summary>Models and what they can do</summary><ul className="model-list">{provider.models.map(model => <li key={model.id}><strong>{model.label}</strong> <small>{[model.description, model.resolutions.join(", "), model.durations.length ? `${model.durations[0]}–${model.durations[model.durations.length - 1]} s` : "", model.image_input ? "accepts a start picture" : "", model.negative_prompt ? "negative prompt" : ""].filter(Boolean).join(" · ")}</small></li>)}</ul><p className="settings-note">Create a key at {provider.key_url.replace("https://", "")}</p></details>
+    {text && <div className="provider-defaults"><h3>Text models</h3><p className="settings-note">Which Gemini model writes each kind of text. If a model is withdrawn, a cheaper one takes over and tells you.</p><div className="field-grid">{text.tasks.map(task => <label className="form-field" key={task.id}><span>{task.label}</span><select value={task.model} onChange={event => void onChange(() => studioApi.setTextModel(task.id, event.target.value))}>{text.models.map(model => <option key={model.id} value={model.id}>{[model.label, model.id === text.default ? "recommended" : "", ...limits(model)].filter(Boolean).join(" · ")}</option>)}</select></label>)}</div></div>}
+    {provider.id === "google" && <p className="settings-note">Pictures and video need a Gemini account with billing turned on. With a free account, Google may use what you send to improve its products, and people may read it, so do not send private material. Google allows the Gemini API only for adults.</p>}
+    <details><summary>Models and what they can do</summary><ul className="model-list">{[...(text?.models ?? []).map(model => ({ ...NO_LIMITS, ...model })), ...provider.models].map((model: Pick<AiModel, "id" | "label" | "description" | "resolutions" | "durations" | "image_input" | "negative_prompt" | "paid_only">) => <li key={model.id}><strong>{model.label}</strong> <small>{[model.description, model.resolutions.join(", "), model.durations.length ? `${model.durations[0]}–${model.durations[model.durations.length - 1]} s` : "", model.image_input ? "accepts a start picture" : "", model.negative_prompt ? "negative prompt" : "", ...limits(model)].filter(Boolean).join(" · ")}</small></li>)}</ul><p className="settings-note">Create a key at {provider.key_url.replace("https://", "")}</p></details>
   </div>;
+}
+
+const NO_LIMITS = { resolutions: [], durations: [], image_input: false, negative_prompt: false };
+
+function Usage() {
+  const [usage, setUsage] = useState<AiUsage | null>(null);
+  useEffect(() => { studioApi.usage().then(row => setUsage(row ?? null)).catch(() => { /* Counts are only informative. */ }); }, []);
+  if (!usage?.models?.length) return null;
+  return <div className="provider-usage"><h3>Gemini use this month</h3><table><thead><tr><th scope="col">Model</th><th scope="col">Requests</th><th scope="col">Tokens sent</th><th scope="col">Tokens received</th></tr></thead><tbody>{usage.models.map(row => <tr key={row.model}><th scope="row">{row.label}</th><td>{row.requests.toLocaleString()}</td><td>{row.input_tokens.toLocaleString()}</td><td>{row.output_tokens.toLocaleString()}</td></tr>)}</tbody></table><p className="settings-note">Counted on this computer. Google AI Studio shows what you are charged.</p></div>;
 }
 
 function KeyForm({ name, label, hasKey, onChange }: { name: string; label: string; hasKey: boolean; onChange: Update }) {

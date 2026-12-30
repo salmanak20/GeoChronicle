@@ -469,3 +469,45 @@ Listed in the [Phase 8 report](docs/PHASE-8-REPORT.md#limitations).
 - Try each AI provider with a real account, starting with one inexpensive request.
 - Sign the installer.
 - Install on a clean Windows 10 and Windows 11 computer.
+
+## 2026-12-30: Phase 9, Gemini as the main AI provider
+
+**Status: PARTIAL.** Everything is built and tested, except that nothing was tried with a real Gemini account, because no key was available. Built on `main` on top of `5e90711`, without changing earlier commits. See [Phase 9: Gemini as the main AI provider](docs/PHASE_9_GEMINI_INTEGRATION.md) and the [audit before it](docs/PHASE_9_AI_ARCHITECTURE_AUDIT.md).
+
+### Findings
+
+- Google's terms do not allow the results of Google Search grounding to be stored, so research cannot be built on it. Reading pages that the user names is allowed, and works with one key.
+- The desktop shell waits 90 seconds for an answer. Scripts and storyboards can take longer, so they now run in the background.
+- Gemini narration ends at about 11 minutes, and Phase 8 did not notice when a recording was cut off. Long text is now recorded in parts, and a cut-off answer is refused.
+- `generation_jobs` has a rule that allows only media. SQLite would have to rebuild the table to change it, so text tasks have their own table.
+- The release acceptance test could read the API keys saved on the computer. It now uses a separate name in the credential store and ignores `GEMINI_API_KEY`.
+- Two older frontend tests failed now and then. They moved the playhead in the instant between the timeline appearing and the preview following it. The app catches up by itself; the tests now wait.
+
+### Changes
+
+- Backend: `app/ai/` with one Gemini client, the model list, instructions, answer checks, and task handlers; `api/routes/ai.py`. The media adapter uses the same client.
+- Migration `0013_ai_engine`: tables `ai_tasks` and `ai_usage`, and two empty columns.
+- Interface: Gemini first in Settings, with text models, connection test, and token use; in Content Studio, links, chronology, analysis, script check, script styles, map suggestions, and cancellation.
+- Nothing was removed: OpenAI, Runway, ElevenLabs, and Tavily remain as optional providers.
+
+### Automated checks
+
+- Backend: 314 passed (73 new). One of them moves a filled database to version 1.0.0's schema and back, and compares every row.
+- Frontend: 180 passed (16 new). Type check and production build passed.
+- Rust: 47 unit tests and 3 lifecycle tests passed; `cargo fmt -- --check` passed.
+- Packaged backend: 43 checks passed at 720p. The packaged app was also opened with a prepared test project, and its Settings and Content Studio pages were looked at.
+- `npm audit`: 0 vulnerabilities.
+
+### Known limitations and technical debt
+
+- No request has reached a real provider.
+- Finding sources automatically still needs Tavily.
+- Claim checks and rewriting one section wait for the answer, for at most 75 seconds, and do not run in the background.
+- The compatible text provider receives no schema, so its answers fail the checks more often.
+- The version number is still 1.0.0, although the database has a newer revision than the 1.0.0 release files. Raise it before publishing a build of this code.
+- Clippy, which is not among the project's checks, suggests eight simplifications in older Rust code.
+
+### Roadmap
+
+- Go through the [steps with a real account](docs/PHASE_9_GEMINI_INTEGRATION.md#10-testing-instructions).
+- Then decide whether Gemini speech can take the place of ElevenLabs.

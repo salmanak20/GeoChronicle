@@ -1,10 +1,12 @@
+import asyncio
 import time
 
 import pytest
 from sqlalchemy import inspect, text
 
 from app.models import ResearchSession
-from app.services.content import ResearchOrchestrator, segment_narration
+from app.ai.research import research as run_research
+from app.services.content import segment_narration
 from app.services.providers import ProviderUnavailable, TavilySearchProvider, credential
 
 AUTH = {"X-Geo-Token": "test-only-token"}
@@ -67,7 +69,7 @@ def research(client, project, mock_providers):
 
 
 def test_orchestrator_deduplicates_and_never_calls_search_without_provider():
-    result = ResearchOrchestrator(MockSearch(), MockAI()).research("Test topic", {"source_limit": 4})
+    result = asyncio.run(run_research("Test topic", {"source_limit": 4}, MockSearch(), MockAI()))
     assert [source["url"] for source in result["sources"]] == ["https://archive.example/story", "https://news.example/report"]
     assert len(result["claims"]) == 2
     assert result["claims"][0]["source_urls"] == ["https://archive.example/story"]

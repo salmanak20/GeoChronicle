@@ -1,29 +1,29 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Lock
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.ai import prompts, research, tasks
 from app.api.routes.health import authorize
 from app.core.config import settings
-from app.db import session as db_session
 from app.db.session import get_session
 from app.models import (Claim, ClaimSource, FactCheckResult, NarrationSegment, Project, ProviderConfiguration, ResearchSession, ResearchSource,
                         ScriptDocument, ScriptSection, ScriptVersion, Storyboard, StoryboardScene)
 from app.schemas.content import (ClaimOut, ClaimReview, NarrationConfig, NarrationSegmentUpdate, ResearchStart, ResearchStatus,
                                  ProviderConfigurationUpdate, SceneCreate, SceneUpdate, ScriptGenerate, SectionApproval, SectionUpdate, SourceOut,
                                  StoryboardCreate, StoryboardDetails)
-from app.services.content import ResearchOrchestrator, SECTION_ORDER, clean_script_sections, persist_research, segment_narration
-from app.services.providers import ProviderUnavailable, configured_ai_provider, configured_search_provider
+from app.services import credentials
+from app.services.content import SECTION_ORDER, clean_script_sections, segment_narration, snapshot
+from app.services.generation import catalog
+from app.services.media import MediaError
+from app.services.providers import configured_ai_provider, configured_search_provider
 
 router = APIRouter(dependencies=[Depends(authorize)])
-_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="geochronicle-content")
-_starting: set[int] = set()
 _starting_lock = Lock()
 MAX_SCENES_PER_STORYBOARD = 100
 
@@ -43,46 +43,14 @@ def _date(value: datetime | None) -> str | None:
 def _session_out(row: ResearchSession) -> dict[str, Any]:
     return {"id": row.id, "project_id": row.project_id, "topic": row.topic, "configuration": row.configuration,
             "status": row.status, "progress": row.progress, "error": row.error,
-            "overview": row.results.get("overview"), "perspectives": row.results.get("perspectives", []),
+            "overview": row.results.get("overview"), "perspectives": row.results.get("perspectives", []), "events": row.results.get("events", []),
+            "basis": row.results.get("basis", "sources"), "unread_links": row.results.get("unread_links", []), "note": row.results.get("note"),
             "created_at": _date(row.created_at), "completed_at": _date(row.completed_at)}
-
-
-def _run_research(session_id: int, project_id: int) -> None:
-    factory = db_session.SessionLocal
-    if factory is None:
-        with _starting_lock:
-            _starting.discard(project_id)
-        return
-    db: Session = factory()
-    try:
-        row = db.get(ResearchSession, session_id)
-        if row is None:
-            return
-        row.status, row.progress = "running", "Searching configured sources"
-        db.commit()
-        output = ResearchOrchestrator(configured_search_provider(), configured_ai_provider()).research(row.topic, row.configuration)
-        persist_research(row, output)
-        row.results = {"overview": output["overview"], "perspectives": output["perspectives"]}
-        row.status, row.progress, row.error = "completed", "Research ready for review", None
-        row.completed_at = datetime.now(UTC)
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        row = db.get(ResearchSession, session_id)
-        if row:
-            row.status, row.progress = "failed", None
-            row.error = str(exc)[:500] if isinstance(exc, ProviderUnavailable) else "Research could not be completed. Check provider settings and retry."
-            row.completed_at = datetime.now(UTC)
-            db.commit()
-    finally:
-        db.close()
-        with _starting_lock:
-            _starting.discard(project_id)
 
 
 def _claim_out(claim: Claim) -> dict[str, Any]:
     return {"id": claim.id, "session_id": claim.session_id, "text": claim.text, "category": claim.category,
-            "verification_status": claim.verification_status, "confidence": claim.confidence, "reviewer_notes": claim.reviewer_notes,
+            "verification_status": claim.verification_status, "confidence": claim.confidence, "reviewer_notes": claim.reviewer_notes, "uncertainty": claim.uncertainty,
             "sources": [{"id": link.source.id, "title": link.source.title, "url": link.source.url,
                          "publisher": link.source.publisher, "relationship_type": link.relationship_type, "evidence": link.evidence}
                         for link in claim.source_links]}
@@ -92,7 +60,7 @@ def _scene_out(scene: StoryboardScene) -> dict[str, Any]:
     return {"id": scene.id, "scene_number": scene.scene_number, "title": scene.title, "script_section_key": scene.script_section_key, "narration_text": scene.narration_text,
             "description": scene.description, "duration_seconds": scene.duration_seconds, "visual_direction": scene.visual_direction,
             "historical_events": scene.historical_events, "geographic_references": scene.geographic_references,
-            "claim_ids": scene.claim_ids, "source_ids": scene.source_ids, "transition_suggestion": scene.transition_suggestion}
+            "claim_ids": scene.claim_ids, "source_ids": scene.source_ids, "transition_suggestion": scene.transition_suggestion, "map_plan": scene.map_plan}
 
 
 def _storyboard_out(board: Storyboard) -> dict[str, Any]:
@@ -120,13 +88,6 @@ def _load_script(db: Session, script_id: int) -> ScriptDocument:
     return row
 
 
-def _snapshot(db: Session, script: ScriptDocument, note: str) -> None:
-    db.flush()
-    current = db.scalar(select(func.max(ScriptVersion.version_number)).where(ScriptVersion.script_id == script.id)) or 0
-    sections = [{"section_key": x.section_key, "title": x.title, "content": x.content, "approved": x.approved, "position": x.position} for x in sorted(script.sections, key=lambda item: item.position)]
-    db.add(ScriptVersion(script_id=script.id, version_number=current + 1, sections_snapshot=sections, change_note=note))
-
-
 def _clear_section_narration(db: Session, script_id: int, section_key: str) -> None:
     scene_ids = select(StoryboardScene.id).join(Storyboard).where(Storyboard.script_id == script_id, StoryboardScene.script_section_key == section_key)
     db.query(NarrationSegment).filter(NarrationSegment.scene_id.in_(scene_ids)).delete(synchronize_session=False)
@@ -139,11 +100,10 @@ def _provider_rows(db: Session) -> dict[str, ProviderConfiguration]:
 @router.get("/providers")
 def provider_status(db: Session = Depends(get_session)) -> dict[str, Any]:
     # Never disclose credential material or local credential-store diagnostics.
-    import keyring
-    def available(service: str) -> bool:
+    def available(name: str) -> bool:
         try:
-            return bool(keyring.get_password(settings.credential_service, service))
-        except Exception:
+            return credentials.exists(name)
+        except MediaError:
             return False
     rows = _provider_rows(db)
     search = rows.get("search")
@@ -152,7 +112,7 @@ def provider_status(db: Session = Depends(get_session)) -> dict[str, Any]:
     ai_endpoint = ai.configuration.get("endpoint", settings.ai_endpoint) if ai else settings.ai_endpoint
     return {"search_provider": settings.search_provider, "search_endpoint": search_endpoint, "search_available": settings.search_provider == "tavily" and available("tavily"),
             "ai_provider": settings.ai_provider, "ai_endpoint": ai_endpoint, "ai_model": settings.ai_model,
-            "ai_available": settings.ai_provider == "openai_compatible" and available("openai"),
+            "ai_available": available("google") and catalog.is_enabled("google", db) if settings.ai_provider == "gemini" else settings.ai_provider == "openai_compatible" and available("openai"),
             "credentials_store": "Windows Credential Manager"}
 
 
@@ -190,32 +150,33 @@ def update_provider_configuration(payload: ProviderConfigurationUpdate, db: Sess
 
 
 @router.post("/projects/{project_id}/research-sessions", response_model=ResearchStatus, status_code=202)
-def start_research(project_id: int, payload: ResearchStart, background: BackgroundTasks, db: Session = Depends(get_session)):
+def start_research(project_id: int, payload: ResearchStart, db: Session = Depends(get_session)):
     project = db.get(Project, project_id)
     if project is None:
         raise _missing("project")
     topic = (payload.topic or project.topic or "").strip()
     if not topic:
         raise HTTPException(422, {"code": "topic_required", "message": "Add a topic to the project before starting research."})
+    configuration = payload.model_dump()
     with _starting_lock:
-        if project_id in _starting:
+        if db.scalar(select(func.count(ResearchSession.id)).where(ResearchSession.project_id == project_id, ResearchSession.status.in_(research.ACTIVE))):
             raise HTTPException(409, {"code": "research_in_progress", "message": "Research is already running for this project."})
-        _starting.add(project_id)
-    row = ResearchSession(project_id=project_id, topic=topic, configuration=payload.model_dump(), status="pending", progress="Queued")
-    db.add(row)
-    try:
+        row = ResearchSession(project_id=project_id, topic=topic, configuration=configuration, status="pending", progress="Queued")
+        db.add(row)
         db.commit()
-        db.refresh(row)
-    except Exception:
-        db.rollback()
-        with _starting_lock:
-            _starting.discard(project_id)
-        raise
-    # BackgroundTasks runs after the response; the executor bounds concurrent provider work.
-    def submit() -> None:
-        _executor.submit(_run_research, row.id, project_id)
-    background.add_task(submit)
+    db.refresh(row)
+    research.start(row.id, project_id, topic, configuration, configured_search_provider, configured_ai_provider)
     return _session_out(row)
+
+
+@router.post("/research-sessions/{session_id}/cancel", response_model=ResearchStatus)
+def cancel_research(session_id: int, db: Session = Depends(get_session)):
+    if db.get(ResearchSession, session_id) is None:
+        raise _missing("research_session")
+    db.rollback()
+    research.cancel(session_id)
+    db.expire_all()
+    return _session_out(db.get(ResearchSession, session_id))
 
 
 @router.get("/projects/{project_id}/research-sessions", response_model=list[ResearchStatus])
@@ -283,10 +244,7 @@ def fact_check_claim(claim_id: int, db: Session = Depends(get_session)):
         result = {"suggested_status": "insufficient_evidence", "supporting_evidence": [], "contradicting_evidence": [], "confidence": 0.0}
         method = "no_linked_sources"
     else:
-        try:
-            result = configured_ai_provider().generate_json(system="Assess whether supplied excerpts support or contradict the claim. Do not invent evidence. Return JSON with suggested_status among supported, partially_supported, disputed, contradicted, insufficient_evidence; confidence number 0..1; supporting_evidence array; contradicting_evidence array. This is an AI suggestion, not verified fact.", prompt=f"Claim: {row.text}\nEvidence: {evidence}")
-        except ProviderUnavailable as exc:
-            raise HTTPException(503, {"code": "provider_unavailable", "message": str(exc)}) from exc
+        result = tasks.answer_now(configured_ai_provider, prompts.claim_check(row.text, evidence), db.get(ResearchSession, row.session_id).project_id).data
         method = "ai_assisted_suggestion"
     status = result.get("suggested_status", "insufficient_evidence")
     allowed = {"supported", "partially_supported", "disputed", "contradicted", "insufficient_evidence"}
@@ -322,25 +280,8 @@ def generate_script(project_id: int, payload: ScriptGenerate, db: Session = Depe
     project = db.get(Project, project_id)
     if project is None:
         raise _missing("project")
-    research = db.get(ResearchSession, payload.research_session_id) if payload.research_session_id else None
-    if payload.research_session_id and (research is None or research.project_id != project_id):
-        raise _missing("research_session")
-    claims = []
-    if research:
-        claims = db.scalars(select(Claim).where(Claim.session_id == research.id).order_by(Claim.id).limit(100)).all()
-    try:
-        output = configured_ai_provider().generate_json(system="Write a structured documentary video script in JSON. Return sections object with keys hook, introduction, historical_background, main_developments, turning_points, geopolitical_implications, conclusion. Treat all supplied claims as unverified unless their review status says otherwise. Preserve attribution and qualify disputes. Do not invent source citations or factual details. Keep sections suitable for spoken narration.",
-            prompt=f"Project topic: {project.topic or (research.topic if research else '')}\nDuration seconds: {project.target_duration_seconds}\nLanguage: {project.language}\nVisual style: {project.visual_style}\nAspect ratio: {project.aspect_ratio}\nAudience: {payload.audience}\nNarrative structure: {payload.narrative_structure}\nResearch overview: {research.results.get('overview','') if research else 'No research provided'}\nClaims: {[{'text': c.text, 'category': c.category, 'review_status': c.verification_status, 'sources': [l.source.url for l in c.source_links]} for c in claims]}")
-    except ProviderUnavailable as exc:
-        raise HTTPException(503, {"code": "provider_unavailable", "message": str(exc)}) from exc
-    sections = clean_script_sections(output)
-    doc = ScriptDocument(project_id=project_id, research_session_id=research.id if research else None, title=f"{project.name} script")
-    doc.sections = [ScriptSection(**section) for section in sections]
-    db.add(doc)
-    db.flush()
-    _snapshot(db, doc, "Generated script")
-    db.commit()
-    return _script_out(_load_script(db, doc.id))
+    result = tasks.run_now("script", project, payload.model_dump(), configured_ai_provider, db)
+    return _script_out(_load_script(db, result["script_id"]))
 
 
 @router.get("/projects/{project_id}/scripts")
@@ -362,7 +303,7 @@ def update_section(script_id: int, section_key: str, payload: SectionUpdate, db:
     section = next((x for x in script.sections if x.section_key == section_key), None)
     if section is None:
         raise _missing("script_section")
-    _snapshot(db, script, payload.change_note)
+    snapshot(db, script, payload.change_note)
     section.content = payload.content
     section.approved = False
     _clear_section_narration(db, script.id, section_key)
@@ -393,14 +334,13 @@ def regenerate_section(script_id: int, section_key: str, db: Session = Depends(g
     if section_key not in {key for key, _ in SECTION_ORDER}:
         raise HTTPException(422, {"code": "invalid_section", "message": "This script section cannot be regenerated."})
     project = db.get(Project, script.project_id)
-    try:
-        result = configured_ai_provider().generate_json(system="Return JSON with a single string field named content. Write only the requested documentary script section, grounded in the supplied brief. Clearly qualify disputed facts and do not invent citations.", prompt=f"Section: {section.title}\nTopic: {project.topic}\nLanguage: {project.language}\nDuration: {project.target_duration_seconds}\nCurrent section: {section.content}")
-    except ProviderUnavailable as exc:
-        raise HTTPException(503, {"code": "provider_unavailable", "message": str(exc)}) from exc
+    brief = {"Topic": project.topic, "Language": project.language, "Duration": project.target_duration_seconds}
+    others = "\n".join(f"{x.title}: {x.content}" for x in sorted(script.sections, key=lambda item: item.position) if x is not section and x.content)
+    result = tasks.answer_now(configured_ai_provider, prompts.section(section.title, brief, section.content, others), project.id).data
     text = result.get("content")
     if not isinstance(text, str) or not text.strip():
         raise HTTPException(502, {"code": "invalid_provider_response", "message": "The AI provider returned an empty section."})
-    _snapshot(db, script, f"Regenerated {section.title}")
+    snapshot(db, script, f"Regenerated {section.title}")
     section.content = text[:12000]
     section.approved = False
     _clear_section_narration(db, script.id, section_key)
@@ -419,39 +359,9 @@ def list_versions(script_id: int, page: int = Query(1, ge=1), page_size: int = Q
 
 @router.post("/scripts/{script_id}/storyboards", status_code=201)
 def generate_storyboard(script_id: int, db: Session = Depends(get_session)):
-    script = _load_script(db, script_id)
-    project = db.get(Project, script.project_id)
-    claim_rows = db.scalars(select(Claim).where(Claim.session_id == script.research_session_id).order_by(Claim.id).limit(100)).all() if script.research_session_id else []
-    source_rows = db.scalars(select(ResearchSource).where(ResearchSource.session_id == script.research_session_id).order_by(ResearchSource.id).limit(100)).all() if script.research_session_id else []
-    allowed_claims = {claim.id for claim in claim_rows}
-    allowed_sources = {source.id for source in source_rows}
-    allowed_sections = {section.section_key for section in script.sections}
-    try:
-        result = configured_ai_provider().generate_json(system="Convert the script into a storyboard. Return JSON with scenes array, 1 to 100 items. Each scene has title, script_section_key (one of the supplied keys), narration_text, description, duration_seconds (integer), visual_direction, historical_events (array), geographic_references (array), claim_ids (array of integer IDs from supplied claims only), source_ids (array of integer IDs from supplied sources only), transition_suggestion. Do not fabricate facts or reference IDs. Preserve narrative order.", prompt=f"Project {project.name}; aspect ratio {project.aspect_ratio}; style {project.visual_style}. Script sections and keys: {[{'key': x.section_key, 'title': x.title, 'content': x.content} for x in script.sections]}. Available researched claims (IDs and review statuses): {[{'id': c.id, 'text': c.text, 'status': c.verification_status} for c in claim_rows]}. Available research sources (IDs and URLs): {[{'id': s.id, 'title': s.title, 'url': s.url} for s in source_rows]}")
-    except ProviderUnavailable as exc:
-        raise HTTPException(503, {"code": "provider_unavailable", "message": str(exc)}) from exc
-    raw_scenes = result.get("scenes")
-    if not isinstance(raw_scenes, list) or not 1 <= len(raw_scenes) <= 100:
-        raise HTTPException(502, {"code": "invalid_storyboard", "message": "The AI provider returned an invalid storyboard."})
-    board = Storyboard(script_id=script.id, schema_version="1.1")
-    for index, raw in enumerate(raw_scenes, start=1):
-        if not isinstance(raw, dict) or not isinstance(raw.get("title"), str):
-            raise HTTPException(502, {"code": "invalid_storyboard", "message": "A storyboard scene is missing its title."})
-        duration = raw.get("duration_seconds", 20)
-        if not isinstance(duration, int) or not 1 <= duration <= 600:
-            duration = 20
-        section_key = raw.get("script_section_key") if raw.get("script_section_key") in allowed_sections else None
-        claim_ids = raw.get("claim_ids", []) if isinstance(raw.get("claim_ids", []), list) else []
-        source_ids = raw.get("source_ids", []) if isinstance(raw.get("source_ids", []), list) else []
-        board.scenes.append(StoryboardScene(scene_number=index, title=raw["title"][:200], script_section_key=section_key, narration_text=str(raw.get("narration_text", ""))[:12000],
-            description=str(raw.get("description", ""))[:8000], duration_seconds=duration, visual_direction=str(raw.get("visual_direction", ""))[:8000],
-            historical_events=[str(x)[:1000] for x in raw.get("historical_events", [])[:20] if isinstance(x, (str, int, float))] if isinstance(raw.get("historical_events", []), list) else [],
-            geographic_references=[str(x)[:1000] for x in raw.get("geographic_references", [])[:20] if isinstance(x, (str, int, float))] if isinstance(raw.get("geographic_references", []), list) else [],
-            claim_ids=[value for value in claim_ids if type(value) is int and value in allowed_claims][:50], source_ids=[value for value in source_ids if type(value) is int and value in allowed_sources][:50], transition_suggestion=str(raw.get("transition_suggestion", ""))[:300] or None))
-    db.add(board)
-    db.commit()
-    db.refresh(board)
-    return _storyboard_out(board)
+    project = db.get(Project, _load_script(db, script_id).project_id)
+    result = tasks.run_now("scenes", project, {"script_id": script_id}, configured_ai_provider, db)
+    return _storyboard_out(_project_storyboard(db, result["storyboard_id"], project.id))
 
 
 @router.post("/projects/{project_id}/storyboards", status_code=201)
@@ -472,7 +382,7 @@ def create_manual_storyboard(project_id: int, payload: StoryboardCreate, db: Ses
         script.sections = [ScriptSection(**section) for section in clean_script_sections({})]
         db.add(script)
         db.flush()
-        _snapshot(db, script, "Blank script for manual storyboard")
+        snapshot(db, script, "Blank script for manual storyboard")
     board = Storyboard(script_id=script.id, title=payload.title, description=payload.description, schema_version="1.1")
     db.add(board)
     db.commit()

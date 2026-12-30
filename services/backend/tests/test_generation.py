@@ -459,4 +459,4 @@ def test_database_status_and_manual_backup(client):
     created = client.post("/api/v1/system/backups", headers=HEADERS)
     assert created.status_code == 201 and created.json()["reason"] == "manual"
     status = client.get("/api/v1/system/database", headers=HEADERS).json()
-    assert status["problems"] == [] and status["revision"] == "0012_ai_cameras_templates" and [row["name"] for row in status["backups"]] == [created.json()["name"]]
+    assert status["problems"] == [] and status["revision"] == "0013_ai_engine" and [row["name"] for row in status["backups"]] == [created.json()["name"]]

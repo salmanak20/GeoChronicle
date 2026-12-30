@@ -46,7 +46,8 @@ class Backend:
                 port = probe.getsockname()[1]
         self.port = port
         environment = dict(os.environ, GEOCHRONICLE_DATA_DIR=str(self.data), GEOCHRONICLE_AUTH_TOKEN=TOKEN, GEOCHRONICLE_PORT=str(port), GEOCHRONICLE_TEST_MODE="1", PYTHONUTF8="1")
-        for name in ("GEOCHRONICLE_DATABASE_URL", "GEOCHRONICLE_MEDIA_DIR"):
+        environment["GEOCHRONICLE_CREDENTIAL_SERVICE"] = "GeoChronicle-acceptance-test"  # Never finds, and never uses, a real API key.
+        for name in ("GEOCHRONICLE_DATABASE_URL", "GEOCHRONICLE_MEDIA_DIR", "GEMINI_API_KEY"):
             environment.pop(name, None)
         if self.app:
             # Nothing installed on this computer may help: no Python, no FFmpeg, only Windows itself.
@@ -172,12 +173,13 @@ def main() -> int:
     seconds = backend.start()
     check("backend starts on an empty data folder", True, f"{seconds:.1f} s")
     database = backend.call("GET", "/system/database")
-    check("a new database is complete and sound", database["revision"] == "0012_ai_cameras_templates" and not database["problems"], database["revision"])
+    check("a new database is complete and sound", database["revision"] == "0013_ai_engine" and not database["problems"], database["revision"])
     project = backend.call("POST", "/projects", {"name": "Acceptance: the amber road", "aspect_ratio": "16:9"}, 201)["id"]
     base = f"/projects/{project}/production"
     engine = backend.call("GET", f"{base}/engine")
     check("FFmpeg is found and can render", engine["available"], engine["version"])
     providers = backend.call("GET", "/ai/providers")
+    check("Gemini is the main provider and writes text", providers["providers"][0]["id"] == "google" and len(providers["text"]["tasks"]) == 5 and backend.call("GET", "/providers")["ai_provider"] == "gemini")
     check("AI providers are listed without keys", len(providers["providers"]) == 4 and not re.search(r"sk-|api_key\"", json.dumps(providers)), len(providers["providers"]))
 
     # ── Media and maps ───────────────────────────────────────────────────────
@@ -326,6 +328,8 @@ def main() -> int:
     image_model = next(item for item in providers["providers"] if item["id"] == "openai")["models"][0]["id"]
     refusal = backend.call("POST", f"/projects/{project}/generation/jobs", {"kind": "image", "provider": "openai", "model": image_model, "prompt": "A Roman road"}, 409)
     check("AI generation without a key is refused", "key" in refusal["detail"]["message"].lower(), refusal["detail"]["message"])
+    refusal = backend.call("POST", f"/projects/{project}/ai/tasks", {"task": "script"}, 409)
+    check("AI text without a key is refused", refusal["detail"]["code"] == "credentials_missing", refusal["detail"]["message"])
     backup = backend.call("POST", "/system/backups", {}, 201)
     check("a manual backup is made", (data / "backups" / backup["name"]).is_file(), backup["name"])
 

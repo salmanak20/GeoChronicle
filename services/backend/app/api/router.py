@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from app.api.routes.ai import router as ai_router
 from app.api.routes.content import router as content_router
 from app.api.routes.generation import router as generation_router
 from app.api.routes.geo import router as geo_router
@@ -16,5 +17,6 @@ router.include_router(content_router, tags=["content intelligence"])
 router.include_router(geo_router)
 router.include_router(production_router)
 router.include_router(generation_router)
+router.include_router(ai_router)
 router.include_router(system_router)
 router.include_router(templates_router)

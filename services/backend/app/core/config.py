@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     credential_service: str = "GeoChronicle"
     search_provider: str = "none"
     search_endpoint: str = "https://api.tavily.com/search"
-    ai_provider: str = "none"
+    # Gemini writes text unless the user saved another choice. The endpoint and model below belong to "openai_compatible".
+    ai_provider: str = "gemini"
     ai_endpoint: str = "https://api.openai.com/v1/chat/completions"
     ai_model: str = "gpt-4o-mini"
     provider_timeout_seconds: float = 30

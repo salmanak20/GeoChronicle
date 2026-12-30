@@ -7,9 +7,10 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.ai import research, tasks as ai_tasks
 from app.api.routes.health import authorize
 from app.db.session import get_session
-from app.models import Project
+from app.models import AiTask, Project, ResearchSession
 from app.services import media, render
 from app.services.generation import jobs
 from app.schemas.project import (
@@ -147,6 +148,11 @@ def delete_project(project_id: int, db: Session = Depends(get_session)) -> Respo
         render.manager.cancel(job.id)
     for job in jobs.active_jobs(project_id, db):
         jobs.manager.cancel(job.id)
+    for task in db.scalars(select(AiTask).where(AiTask.project_id == project_id, AiTask.status == "running")).all():
+        ai_tasks.cancel(task, db)
+    for session_id in db.scalars(select(ResearchSession.id).where(ResearchSession.project_id == project_id, ResearchSession.status.in_(research.ACTIVE))).all():
+        db.rollback()
+        research.cancel(session_id)
     db.expire_all()
     db.delete(project)
     _commit(db)

@@ -2,7 +2,7 @@
 
 ## Status
 
-This document describes GeoChronicle 1.0.0 (Phases 1–8). Later sections extend earlier ones. Where an earlier phase describes something as future work, [Phase 8](#phase-8-production-release) says what was built.
+This document describes GeoChronicle after Phase 9. Later sections extend earlier ones. Where an earlier phase describes something as future work, [Phase 8](#phase-8-production-release) says what was built.
 
 ## System shape
 
@@ -35,7 +35,7 @@ Long-running generation and rendering operations will run as persistent backend 
 
 ## AI provider adapters
 
-Text research and content generation use narrow `SearchProvider` and `AIProvider` interfaces, with optional Tavily and OpenAI-compatible adapters. Provider selection and non-secret endpoints/model are stored in provider configuration; credentials are read server-side from Windows Credential Manager through keyring. Provider responses are validated and bounded before persistence. Only connection failures before a request is sent receive a bounded retry. Image, video, and speech generation use separate adapters, described under [Phase 8](#ai-generation).
+Google Gemini is the main provider for text and media, through one client; see [Phase 9](#phase-9-gemini-as-the-main-ai-provider). Text research and content generation can also use narrow `SearchProvider` and `AIProvider` interfaces, with optional Tavily and OpenAI-compatible adapters. Provider selection and non-secret endpoints/model are stored in provider configuration; credentials are read server-side from Windows Credential Manager through keyring. Provider responses are validated and bounded before persistence. A request is repeated, a bounded number of times, only when repeating it is safe. Image, video, and speech generation use separate adapters, described under [Phase 8](#ai-generation).
 
 Never place provider secrets in source code, frontend bundles, project documents, databases, or logs. Secret access goes through Windows Credential Manager via keyring and remains server-side. Provider requests are optional; tests use deterministic adapters and do not call paid services.
 
@@ -175,6 +175,16 @@ The installer is Tauri's NSIS installer with a changed template (`src-tauri/wind
 ### Test isolation
 
 Under pytest, or with `GEOCHRONICLE_TEST_MODE=1`, `core/paths.py` raises an error for any database or media path inside the real application folder. Rust tests set the same variable for the backends they start.
+
+## Phase 9 Gemini as the main AI provider
+
+`app/ai/` holds one Gemini client and one handler for each text task. The client is the only code that sends requests to Gemini, for text as well as for pictures, video, and speech. There are no independent agents.
+
+Text tasks run on the job manager's background loop, because the desktop shell waits at most 90 seconds for an answer. They are recorded in `ai_tasks`, since a rule on `generation_jobs` allows only media and changing it would mean rebuilding that table. A task's status and its result are saved in one transaction, so a cancelled task saves nothing.
+
+Answers are requested with a schema and checked again on arrival. References to claims and sources are verified against the database, and a page counts as a source only if Google reports that it was read. Migration `0013_ai_engine` only adds: `ai_tasks`, `ai_usage`, `claims.uncertainty`, and `storyboard_scenes.map_plan`.
+
+Details, limits, and what has not been tested are in [Phase 9: Gemini as the main AI provider](docs/PHASE_9_GEMINI_INTEGRATION.md).
 
 ## Phase 2 implementation (local development)
 

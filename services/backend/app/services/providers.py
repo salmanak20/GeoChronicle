@@ -1,18 +1,25 @@
-"""Replaceable search and language-model adapters used by Phase 4."""
+"""Which search and text providers are in use. Gemini writes text unless another provider was chosen."""
 from __future__ import annotations
 
 import json
 import time
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 import keyring
 
 from app.core.config import settings
 
+if TYPE_CHECKING:
+    from app.ai.gemini import GeminiText
+
 
 class ProviderUnavailable(RuntimeError):
     pass
+
+
+class NotConfigured(ProviderUnavailable):
+    """Turned off on purpose, rather than failing."""
 
 
 class SearchProvider(Protocol):
@@ -108,10 +115,13 @@ class OpenAICompatibleProvider:
 def configured_search_provider() -> SearchProvider:
     if settings.search_provider == "tavily":
         return TavilySearchProvider()
-    raise ProviderUnavailable("No supported search provider is configured. Set GEOCHRONICLE_SEARCH_PROVIDER=tavily and add its credential to Windows Credential Manager.")
+    raise NotConfigured("No search provider is turned on. Add your own links, or turn on Tavily.")
 
 
-def configured_ai_provider() -> AIProvider:
+def configured_ai_provider() -> "AIProvider | GeminiText":
+    if settings.ai_provider == "gemini":
+        from app.ai.gemini import GeminiText
+        return GeminiText()
     if settings.ai_provider == "openai_compatible":
         return OpenAICompatibleProvider()
-    raise ProviderUnavailable("No supported AI provider is configured. Set GEOCHRONICLE_AI_PROVIDER=openai_compatible and add its credential to Windows Credential Manager.")
+    raise ProviderUnavailable("AI text is turned off. Choose Google Gemini as the text provider in Settings.")

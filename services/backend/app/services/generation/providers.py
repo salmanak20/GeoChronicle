@@ -1,7 +1,7 @@
 """One adapter per AI provider.
 
 Endpoints, fields, limits, and error formats follow each provider's published reference, checked on
-2026-12-29. docs/ai-provider-integration.md lists the pages and explains what was left out on purpose.
+2026-12-29. Gemini's requests go through `app.ai.gemini`, which its text tasks use as well. docs/ai-provider-integration.md lists the pages and explains what was left out on purpose.
 """
 import base64
 import binascii
@@ -10,38 +10,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.ai import gemini, speech
+from app.ai.registry import GEMINI_MEDIA, LANDSCAPE_TO_SQUARE, Model
 from app.services.generation import http
 from app.services.generation.http import GenerationError
 
 MAX_IMAGE_BYTES = 80 * 1024**2
 MAX_AUDIO_BYTES = 200 * 1024**2
 MAX_VIDEO_BYTES = 2 * 1024**3
-LANDSCAPE_TO_SQUARE = ("16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3")
-
-
-@dataclass(frozen=True)
-class Model:
-    """What a model can do. The app offers exactly these choices and the backend enforces them."""
-
-    id: str
-    label: str
-    kind: str
-    description: str = ""
-    aspects: tuple[str, ...] = ()
-    resolutions: tuple[str, ...] = ()
-    durations: tuple[int, ...] = ()
-    qualities: tuple[str, ...] = ()
-    max_count: int = 1
-    max_prompt: int = 4000
-    negative_prompt: bool = False
-    image_input: bool = False
-    # Aspect ratios accepted together with a start picture, when they differ.
-    image_aspects: tuple[str, ...] = ()
-    audio_option: bool = False
-    speed: tuple[float, float] | None = None
-    style: bool = False
-    voice_settings: bool = False
-    language: bool = False
 
 
 @dataclass
@@ -56,7 +32,9 @@ class Task:
     remote_id: str | None
     report: Callable[..., Awaitable[None]]  # (stage, progress=None)
     remember: Callable[[str], Awaitable[None]]  # Stores the provider's job ID.
+    project_id: int | None = None
     files: list[Path] = field(default_factory=list)
+    partial: str | None = None  # Set when `files` hold only part of the result, but a part worth keeping.
 
     def target(self, extension: str) -> Path:
         path = self.folder / f"result-{len(self.files) + 1}.{extension}"
@@ -112,8 +90,8 @@ class Provider:
     def headers(self, key: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {key}"}
 
-    async def validate(self, key: str) -> str | None:
-        """Prove that the key works with a free request. May return a short account note."""
+    async def validate(self, key: str) -> str | dict | None:
+        """Prove that the key works with a free request. May return a short account note, or details to keep with the check."""
         raise NotImplementedError
 
     async def generate(self, task: Task) -> None:
@@ -180,37 +158,28 @@ GEMINI_VOICES = (
 
 
 class Google(Provider):
-    id, name, credential = "google", "Google Gemini", "google"
+    """Gemini pictures, video, and speech. `app.ai.gemini` does the talking."""
+
+    id, name, credential = "google", gemini.NAME, gemini.CREDENTIAL
     key_url, docs_url = "https://aistudio.google.com/apikey", "https://aistudio.google.com/docs/interactions"
-    host = "generativelanguage.googleapis.com"
-    base = f"https://{host}/v1beta"
-    models = (
-        Model("gemini-nano-banana-3", "Nano Banana 3", "image", "Detailed pictures up to 4K", aspects=LANDSCAPE_TO_SQUARE, resolutions=("1K", "2K", "4K"), max_count=4, max_prompt=20000),
-        Model("gemini-3.1-flash-lite-image", "Nano Banana 2 Lite", "image", "Fastest and cheapest, 1K only", aspects=LANDSCAPE_TO_SQUARE, resolutions=("1K",), max_count=4, max_prompt=20000),
-        Model("gemini-omni-1.2-flash", "Gemini Omni 1.2 Flash", "video", "Video with sound, 3 to 15 seconds", aspects=("16:9", "9:16"), resolutions=("720p", "1080p"), durations=tuple(range(3, 16)), max_prompt=8000, image_input=True),
-        Model("gemini-3.8-flash-tts", "Gemini 3.8 Flash TTS", "speech", "Best quality. Detects the language from the text", max_prompt=10000, style=True),
-        Model("gemini-3.8-flash-lite-tts", "Gemini 3.8 Flash-Lite TTS", "speech", "Faster and cheaper. Detects the language from the text", max_prompt=10000, style=True),
-    )
+    models = GEMINI_MEDIA
 
     def headers(self, key: str) -> dict[str, str]:
-        return {"x-goog-api-key": key, "Api-Revision": "2026-05-20"}
+        return gemini.headers(key)
 
     def can_resume(self, kind: str) -> bool:
         return kind == "video"
 
-    async def validate(self, key: str) -> None:
-        await http.request_json(self.name, key, "GET", f"{self.base}/models?pageSize=1", headers=self.headers(key), timeout=20)
+    async def validate(self, key: str) -> dict:
+        return await gemini.check(key)
 
     async def voices(self, key: str) -> list[dict]:
         return [{"id": name, "name": name, "description": tone, "language": None} for name, tone in (voice.split(" ", 1) for voice in GEMINI_VOICES)]
 
     async def _interact(self, task: Task, content: Any, response_format: dict, kind: str, **extra) -> dict:
         """Run one interaction and return its last output block of the wanted kind."""
-        data = await http.request_json(self.name, task.key, "POST", f"{self.base}/interactions", headers=self.headers(task.key), timeout=900, json={"model": task.model.id, "input": content, "response_format": response_format, **extra})
-        blocks = [block for step in data.get("steps") or [] if isinstance(step, dict) and step.get("type") == "model_output" for block in step.get("content") or [] if isinstance(block, dict) and block.get("type") == kind]
-        if not blocks:
-            raise GenerationError("no_result", f"{self.name} returned no {kind}. It may have declined the prompt; change the wording and try again.")
-        return blocks[-1]
+        body = {"model": task.model.id, "input": content, "response_format": response_format, **extra}
+        return gemini.output(await gemini.interact(task.key, body, purpose=task.model.kind, project_id=task.project_id), kind)[-1]
 
     async def generate(self, task: Task) -> None:
         await {"image": self._images, "video": self._video, "speech": self._speech}[task.model.kind](task)
@@ -219,7 +188,7 @@ class Google(Provider):
         request, count = task.request, task.request["count"]
         for number in range(count):
             await task.report(f"{self.name} is creating the picture" if count == 1 else f"{self.name} is creating picture {number + 1} of {count}", None if count == 1 else number * 100 / count)
-            block = await self._interact(task, request["prompt"], {"type": "image", "mime_type": "image/jpeg", "aspect_ratio": request["aspect"], "image_size": request["resolution"]}, "image")
+            block = await self._interact(task, request["prompt"], {"type": "image", "mime_type": "image/jpeg", "aspect_ratio": request["aspect"], "image_size": request["resolution"]}, "image", store=False)
             _save_picture(self.name, task, block.get("data"))
 
     async def _video(self, task: Task) -> None:
@@ -230,6 +199,7 @@ class Google(Provider):
                 mime, data = _read_picture(task, 14 * 1024**2)
                 content = [{"type": "image", "data": data, "mime_type": mime}, {"type": "text", "text": f"Use this picture as the first frame. {request['prompt']}"}]
             await task.report(f"{self.name} is creating the video")
+            # Google keeps this request, because it hands over a video file only for requests that it stores.
             block = await self._interact(task, content, {"type": "video", "aspect_ratio": request["aspect"], "resolution": request["resolution"], "duration": f"{request['duration']}s", "delivery": "uri"}, "video")
             if block.get("data"):  # Short clips may come back directly.
                 task.target("mp4").write_bytes(_decode(self.name, block["data"], MAX_VIDEO_BYTES))
@@ -240,7 +210,7 @@ class Google(Provider):
             await task.remember(name)
 
         async def ready() -> dict | None:
-            state = (await http.request_json(self.name, task.key, "GET", f"{self.base}/files/{name}", headers=self.headers(task.key))).get("state")
+            state = (await http.request_json(self.name, task.key, "GET", f"{gemini.BASE}/files/{name}", headers=self.headers(task.key))).get("state")
             if state == "FAILED":
                 raise GenerationError("generation_failed", f"{self.name} could not finish this video. Try again or change the prompt.")
             return {} if state == "ACTIVE" else None
@@ -248,19 +218,31 @@ class Google(Provider):
         await task.report(f"{self.name} is preparing the video file")
         await http.poll(self.name, ready, interval=5, limit=20 * 60)
         await task.report("Downloading the video")
-        await http.download(self.name, f"{self.base}/files/{name}:download?alt=media", task.target("mp4"), limit=MAX_VIDEO_BYTES, key=task.key, key_header=self.headers(task.key), key_host=self.host)
+        await http.download(self.name, f"{gemini.BASE}/files/{name}:download?alt=media", task.target("mp4"), limit=MAX_VIDEO_BYTES, key=task.key, key_header=self.headers(task.key), key_host=gemini.HOST)
 
     async def _speech(self, task: Task) -> None:
-        request = task.request
-        text: dict[str, Any] = {"type": "text", "text": request["prompt"]}
-        if request["style"]:
-            text["annotations"] = [{"type": "speech_metadata", "style": request["style"]}]
-        await task.report(f"{self.name} is recording the narration")
-        block = await self._interact(task, [{"type": "user_input", "content": [text]}], {"type": "audio", "mime_type": "audio/wav"}, "audio", generation_config={"speech_config": [{"voice": request["voice"]}]})
+        """Long narration is recorded in parts, because one answer holds only about eleven minutes of sound."""
+        parts, recorded = speech.split(task.request["prompt"]), []
+        try:
+            for number, part in enumerate(parts):
+                await task.report(f"{self.name} is recording the narration" if len(parts) == 1 else f"{self.name} is recording part {number + 1} of {len(parts)}", None if len(parts) == 1 else number * 100 / len(parts))
+                recorded.append(await self._record(task, part))
+        except GenerationError as exc:
+            if recorded:
+                task.target("wav").write_bytes(speech.join(recorded))
+                task.partial = f"Only the first {len(recorded)} of {len(parts)} parts of the narration were recorded. {exc.message}"
+            raise
+        task.target("wav").write_bytes(speech.join(recorded))
+
+    async def _record(self, task: Task, words: str) -> bytes:
+        text: dict[str, Any] = {"type": "text", "text": words}
+        if task.request["style"]:
+            text["annotations"] = [{"type": "speech_metadata", "style": task.request["style"]}]
+        block = await self._interact(task, [{"type": "user_input", "content": [text]}], {"type": "audio", "mime_type": "audio/wav"}, "audio", store=False, generation_config={"speech_config": [{"voice": task.request["voice"]}]})
         data = _decode(self.name, block.get("data"), MAX_AUDIO_BYTES)
         if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
             raise GenerationError("invalid_response", f"{self.name} did not return a WAV recording.")
-        task.target("wav").write_bytes(data)
+        return data
 
 
 # ── Runway ────────────────────────────────────────────────────────────────────
@@ -393,7 +375,8 @@ class ElevenLabs(Provider):
         task.target("mp3").write_bytes(audio)
 
 
-PROVIDERS: dict[str, Provider] = {provider.id: provider for provider in (OpenAI(), Google(), Runway(), ElevenLabs())}
+# Gemini comes first: one key covers everything. The others are optional.
+PROVIDERS: dict[str, Provider] = {provider.id: provider for provider in (Google(), OpenAI(), Runway(), ElevenLabs())}
 KINDS = ("image", "video", "speech")
 
 

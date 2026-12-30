@@ -1,6 +1,6 @@
 # AI provider integration
 
-For developers. How image, video, and speech generation works, and how to add a provider. The user's guide is [AI-CONFIGURATION.md](AI-CONFIGURATION.md).
+For developers. How image, video, and speech generation works, and how to add a provider. The user's guide is [AI-CONFIGURATION.md](AI-CONFIGURATION.md). Text tasks and the shared Gemini client are described in [Phase 9](PHASE_9_GEMINI_INTEGRATION.md).
 
 ## Parts
 
@@ -11,6 +11,7 @@ For developers. How image, video, and speech generation works, and how to add a 
 | `generation/jobs.py` | Job queue, saved status, checking files, retry, recovery |
 | `generation/catalog.py` | Enabled providers, key checks, preferred models |
 | `credentials.py` | API keys in Windows Credential Manager through `keyring` |
+| `../ai/gemini.py`, `../ai/registry.py` | All requests to Gemini, and its models |
 
 The routes are in `api/routes/generation.py`, the tables `generation_jobs` and `generated_files` come from migration `0012`, and the interface is in `apps/desktop/src/features/studio`.
 
@@ -25,7 +26,7 @@ The routes are in `api/routes/generation.py`, the tables `generation_jobs` and `
 
 Status changes apply only to unfinished jobs, so a cancelled job cannot become completed. At startup, jobs with a remote ID at a provider that keeps results are resumed. Others are marked as interrupted, with a note on whether a charge is possible.
 
-**Nothing that may have been billed is repeated automatically.** Only status requests, which are free, tolerate failures.
+**No picture, video, or recording that may have been billed is repeated automatically.** Status requests, which are free, tolerate failures. A request to Gemini is also repeated, up to three times, when Google plainly did not accept it.
 
 ## Security
 

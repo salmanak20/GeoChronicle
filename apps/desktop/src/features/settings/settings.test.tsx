@@ -28,11 +28,36 @@ describe("provider settings", () => {
   it("saves a key without keeping it on screen, checks it, and removes it", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true); const { user } = open(), field = await screen.findByLabelText("Alpha API key"); expect(field).toHaveAttribute("type", "password"); await user.type(field, "placeholder-value"); await user.click(screen.getAllByRole("button", { name: "Save key" })[0]);
     await waitFor(() => expect(sent("save_ai_credential")).toEqual({ name: "alpha", key: "placeholder-value" })); await screen.findByText("Ready"); expect(field).toHaveValue(""); expect(document.body.innerHTML).not.toContain("placeholder-value");
-    await user.click(screen.getByRole("button", { name: "Check key" })); expect(await screen.findByText(/Alpha rejected the API key/)).toBeInTheDocument(); expect(screen.getByText("API key rejected")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Test connection" })); expect(await screen.findByText(/Alpha rejected the API key/)).toBeInTheDocument(); expect(screen.getByText("API key rejected")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Remove key" })); await waitFor(() => expect(sent("delete_ai_credential")).toEqual({ name: "alpha" })); expect((await screen.findAllByText("No API key")).length).toBe(2);
   });
   it("turns providers off and stores preferred models", async () => {
     const { user } = open(); await user.click(await screen.findByRole("checkbox", { name: "Use this provider" })); expect(sent("set_ai_provider_enabled")).toEqual({ provider: "alpha", enabled: false }); await user.selectOptions(screen.getByLabelText("Pictures"), "alpha|painter"); expect(sent("set_ai_default")).toEqual({ kind: "image", choice: { provider: "alpha", model: "painter" } });
+  });
+});
+
+describe("Gemini as the main provider", () => {
+  const google = { ...alpha, id: "google", name: "Google Gemini", credential: "google", has_key: true, status: "ready", key_source: "saved" as string | null, models: [{ ...alpha.models[0], id: "banana", label: "Banana", paid_only: true }] };
+  const text = { default: "helium", models: [{ id: "helium", label: "Helium", description: "Fast", paid_only: false }, { id: "carbon", label: "Carbon", description: "Best", paid_only: true }], tasks: [{ id: "research", label: "Research", model: "helium" }, { id: "script", label: "Scripts", model: "carbon" }] };
+  const show = (change = {}, usage: unknown = { since: "2026-12-01", models: [{ model: "helium", label: "Helium", requests: 3, input_tokens: 1200, output_tokens: 340 }] }) => {
+    const usual = invoke.getMockImplementation()!, row = () => ({ ...overview(), providers: [{ ...google, ...change }, provider], text });
+    invoke.mockImplementation((command: string, args) => command === "ai_providers" || command === "set_text_model" ? Promise.resolve(row()) : command === "ai_usage" ? Promise.resolve(usage) : usual(command, args));
+    return open();
+  };
+  it("comes first, and the others are marked optional", async () => {
+    show(); expect(await screen.findByText("Main provider · Text · Pictures")).toBeInTheDocument(); expect(screen.getByText("Optional · Pictures")).toBeInTheDocument();
+    const keys = screen.getAllByLabelText(/API key$/).map(field => field.getAttribute("aria-label")); expect(keys).toEqual(["Google Gemini API key", "Alpha API key", "Tavily API key"]);
+  });
+  it("chooses a model for each kind of text", async () => {
+    const { user } = show(), field = await screen.findByLabelText("Scripts"); expect(field).toHaveValue("carbon"); expect(screen.getAllByRole("option", { name: "Carbon · needs billing" })).toHaveLength(2);
+    await user.selectOptions(field, "helium"); expect(sent("set_text_model")).toEqual({ task: "script", model: "helium" });
+  });
+  it("shows which models a tested key cannot use, and what was used", async () => {
+    show({ last_check: { ok: true, message: null, checked_at: "2026-12-30T10:00:00Z", models: ["helium"] } }); expect((await screen.findAllByRole("option", { name: "Carbon · needs billing · not offered to this key" })).length).toBe(2);
+    const row = (await screen.findByRole("rowheader", { name: "Helium" })).closest("tr")!; expect(row).toHaveTextContent(`3${(1200).toLocaleString()}340`);
+  });
+  it("names the environment variable and does not offer to remove its key", async () => {
+    show({ key_source: "GEMINI_API_KEY" }, null); expect(await screen.findByText(/environment variable GEMINI_API_KEY/)).toBeInTheDocument(); expect(screen.queryByRole("button", { name: "Remove key" })).not.toBeInTheDocument(); expect(screen.getByRole("button", { name: "Test connection" })).toBeEnabled(); expect(screen.queryByText("Gemini use this month")).not.toBeInTheDocument();
   });
 });
 

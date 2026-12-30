@@ -31,7 +31,7 @@ beforeEach(() => {
   invoke.mockImplementation((command: string, args) => Promise.resolve(replies[command]?.(args)));
 });
 
-const open = async () => { const view = render(<ProductionWorkspace projectId={3} render={null} onRender={() => {}} onSelectProject={() => {}} onBack={() => {}} />); await screen.findByRole("region", { name: "Production timeline" }); return { user: userEvent.setup(), ...view }; };
+const open = async () => { const view = render(<ProductionWorkspace projectId={3} render={null} onRender={() => {}} onSelectProject={() => {}} onBack={() => {}} />); await screen.findByRole("region", { name: "Production timeline" }); await act(async () => {}); /* The preview follows the clock from just after it appears. */ return { user: userEvent.setup(), ...view }; };
 const item = (name: string | RegExp) => screen.getByRole("listitem", { name });
 const pick = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) => { await user.click(item(name)); act(() => (document.activeElement as HTMLElement).blur()); };
 const seek = (ms: number) => fireEvent.pointerDown(screen.getByTestId("ruler"), { clientX: 148 + ms * 0.05, buttons: 1 });

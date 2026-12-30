@@ -2,12 +2,15 @@ export type GenerationKind = "image" | "video" | "speech";
 /** What a model accepts. The backend enforces the same limits. */
 export type AiModel = {
   id: string; label: string; kind: GenerationKind; description: string; aspects: string[]; resolutions: string[]; durations: number[]; qualities: string[]; max_count: number; max_prompt: number;
-  negative_prompt: boolean; image_input: boolean; image_aspects: string[]; audio_option: boolean; speed: [number, number] | null; style: boolean; voice_settings: boolean; language: boolean;
+  negative_prompt: boolean; image_input: boolean; image_aspects: string[]; audio_option: boolean; speed: [number, number] | null; style: boolean; voice_settings: boolean; language: boolean; paid_only?: boolean;
 };
 export type ProviderStatus = "ready" | "no_key" | "disabled" | "key_rejected" | "unavailable";
-export type AiProvider = { id: string; name: string; key_url: string; docs_url: string; models: AiModel[]; credential: string; enabled: boolean; has_key: boolean; status: ProviderStatus; problem: string | null; last_check: { ok: boolean; message: string | null; checked_at: string } | null };
+export type AiProvider = { id: string; name: string; key_url: string; docs_url: string; models: AiModel[]; credential: string; enabled: boolean; has_key: boolean; status: ProviderStatus; problem: string | null; key_source?: string | null; last_check: { ok: boolean; message: string | null; checked_at: string; models?: string[] | null } | null };
+export type TextModel = { id: string; label: string; description: string; paid_only: boolean };
+export type TextSettings = { default: string; models: TextModel[]; tasks: { id: string; label: string; model: string }[] };
+export type AiUsage = { since: string; models: { model: string; label: string; requests: number; input_tokens: number; output_tokens: number }[] };
 export type ModelChoice = { provider: string; model: string };
-export type AiOverview = { providers: AiProvider[]; defaults: Record<GenerationKind, ModelChoice | null>; credential_store: string; credential_store_problem: string | null; research_key: boolean };
+export type AiOverview = { providers: AiProvider[]; defaults: Record<GenerationKind, ModelChoice | null>; credential_store: string; credential_store_problem: string | null; research_key: boolean; text?: TextSettings };
 export type Voice = { id: string; name: string; description: string; language: string | null };
 export type VoiceSettings = { stability: number | null; similarity_boost: number | null; style: number | null };
 export type GenerationInput = {

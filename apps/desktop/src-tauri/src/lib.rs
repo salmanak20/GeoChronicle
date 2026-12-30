@@ -1389,6 +1389,7 @@ fn save_provider_configuration(
 }
 
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)] // Each one is a field of the form.
 fn start_research(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1397,16 +1398,30 @@ fn start_research(
     include_primary_sources: bool,
     region: Option<String>,
     date_range: Option<String>,
+    source_urls: Vec<String>,
 ) -> Result<ContentResponse, String> {
     if !(1..=10).contains(&source_limit) {
         return Err("Source count must be between 1 and 10".into());
     }
-    let body = serde_json::json!({"topic": topic, "source_limit": source_limit, "include_primary_sources": include_primary_sources, "region": region, "date_range": date_range});
+    let body = serde_json::json!({"topic": topic, "source_limit": source_limit, "include_primary_sources": include_primary_sources, "region": region, "date_range": date_range, "source_urls": source_urls});
     manager.api_request(
         reqwest::Method::POST,
         &format!("/api/v1/projects/{project_id}/research-sessions"),
         &[],
         Some(body),
+    )
+}
+
+#[tauri::command(async)]
+fn cancel_research(
+    manager: tauri::State<BackendManager>,
+    session_id: i64,
+) -> Result<ContentResponse, String> {
+    manager.api_request(
+        reqwest::Method::POST,
+        &format!("/api/v1/research-sessions/{session_id}/cancel"),
+        &[],
+        None,
     )
 }
 
@@ -1524,23 +1539,6 @@ fn fact_check_results(
 }
 
 #[tauri::command(async)]
-fn generate_script(
-    manager: tauri::State<BackendManager>,
-    project_id: i64,
-    research_session_id: Option<i64>,
-    audience: String,
-    narrative_structure: String,
-) -> Result<ContentResponse, String> {
-    let body = serde_json::json!({"research_session_id": research_session_id, "audience": audience, "narrative_structure": narrative_structure});
-    manager.api_request(
-        reqwest::Method::POST,
-        &format!("/api/v1/projects/{project_id}/scripts"),
-        &[],
-        Some(body),
-    )
-}
-
-#[tauri::command(async)]
 fn project_scripts(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1645,19 +1643,6 @@ fn script_versions(
         &format!("/api/v1/scripts/{script_id}/versions"),
         &[],
         None,
-    )
-}
-
-#[tauri::command(async)]
-fn generate_storyboard(
-    manager: tauri::State<BackendManager>,
-    script_id: i64,
-) -> Result<ContentResponse, String> {
-    manager.api_request(
-        reqwest::Method::POST,
-        &format!("/api/v1/scripts/{script_id}/storyboards"),
-        &[],
-        Some(serde_json::json!({})),
     )
 }
 
@@ -1887,6 +1872,7 @@ pub fn run() {
             provider_status,
             save_provider_configuration,
             start_research,
+            cancel_research,
             research_status,
             project_research_sessions,
             research_sources,
@@ -1895,14 +1881,12 @@ pub fn run() {
             review_claim,
             fact_check_claim,
             fact_check_results,
-            generate_script,
             project_scripts,
             get_script,
             update_script_section,
             set_script_section_approval,
             regenerate_script_section,
             script_versions,
-            generate_storyboard,
             script_storyboards,
             create_manual_storyboard,
             update_storyboard,
@@ -1962,6 +1946,13 @@ pub fn run() {
             studio::set_ai_default,
             studio::save_ai_credential,
             studio::delete_ai_credential,
+            studio::set_text_model,
+            studio::ai_usage,
+            studio::list_ai_tasks,
+            studio::start_ai_task,
+            studio::cancel_ai_task,
+            studio::delete_ai_task,
+            studio::create_scene_map,
             studio::list_generations,
             studio::create_generation,
             studio::cancel_generation,

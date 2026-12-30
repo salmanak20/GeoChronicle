@@ -20,3 +20,11 @@
 .backup-list li:last-child { border-bottom: 0; }
 .backup-list span { display: grid; gap: 3px; }
 .backup-list small { color: var(--muted); }
+.provider-group { padding-top: 16px; border-top: 1px solid var(--line); }
+.provider-group h3, .provider-usage h3 { margin: 0; font: 600 13px var(--display); }
+.provider-group .settings-note { margin: 4px 0 10px; }
+.provider-usage { padding: 14px 0; border-top: 1px solid var(--line); }
+.provider-usage table { width: 100%; margin: 8px 0; border-collapse: collapse; font-size: 12px; }
+.provider-usage th, .provider-usage td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); text-align: right; font-weight: 400; }
+.provider-usage th:first-child { text-align: left; }
+.provider-usage thead th { color: var(--muted); }

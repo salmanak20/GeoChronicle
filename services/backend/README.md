@@ -35,14 +35,28 @@ Migration `0003_content_intelligence` adds research sessions, deduplicated sourc
 
 Content routes below `/api/v1/content` require the same bearer authentication as project routes. They support provider status/configuration, research sessions and source details, claim review and fact-check suggestions, script versions/section editing/approval, storyboard generation, manual storyboard and scene creation, storyboard editing, and narration segmentation. An AI fact-check is stored as a suggestion; only the reviewer endpoint changes a claim's verification status. Editing/regenerating a script section revokes approval and removes narration derived from changed content. Narration planning accepts only scenes linked to approved script sections.
 
-Research search uses `SearchProvider`; JSON generation uses `AIProvider`. `none` disables either provider. Configure optional Tavily and OpenAI-compatible adapters with non-secret settings through Content Studio or `.env`. Save keys in the app under Settings, or in Windows Credential Manager from a terminal:
+Google Gemini writes text by default (`GEOCHRONICLE_AI_PROVIDER=gemini`). `openai_compatible` selects another endpoint, and `none` turns AI text off. Tavily search is optional. Set these through Content Studio or `.env`. Save keys in the app under Settings, or in Windows Credential Manager from a terminal:
 
 ```powershell
+keyring set GeoChronicle google
 keyring set GeoChronicle tavily
 keyring set GeoChronicle openai
 ```
 
-Secrets are not stored in SQLite or sent to React. Local review, script editing, storyboard editing, and narration planning work without provider credentials. Tests use fake adapters and do not make paid external requests.
+`GEMINI_API_KEY` is used if no Gemini key is saved. Secrets are not stored in SQLite or sent to React. Local review, script editing, storyboard editing, and narration planning work without provider credentials. Tests use fake adapters and do not make paid external requests.
+
+### AI tasks
+
+| Route below `/api/v1` | Purpose |
+| --- | --- |
+| `GET`, `POST /projects/{id}/ai/tasks` | List tasks; start `script`, `scenes`, `analysis`, or `fact_check` |
+| `GET`, `DELETE /projects/{id}/ai/tasks/{task}` | One task; remove a report |
+| `POST /projects/{id}/ai/tasks/{task}/cancel` | Stop a task |
+| `POST /research-sessions/{id}/cancel` | Stop research |
+| `POST /projects/{id}/storyboard-scenes/{scene}/map` | Make a map from a scene's suggestion |
+| `PUT /ai/text-models`, `GET /ai/usage` | The model for a task; this month's tokens |
+
+See [Phase 9](../../docs/PHASE_9_GEMINI_INTEGRATION.md).
 
 ### Project API
 

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import inspect
 from sqlalchemy import update
 
+from app.ai import tasks as ai_tasks
 from app.api.router import router
 from app.core import paths
 from app.core.config import settings
@@ -92,6 +93,7 @@ async def lifespan(app: FastAPI):
     with db_session.SessionLocal() as db:
         render.recover_interrupted_jobs(db)
         jobs.recover(db)
+        ai_tasks.recover(db)
     yield
     jobs.manager.shutdown()
     render.manager.shutdown()

@@ -17,6 +17,10 @@ If the check fails, nothing is changed and GeoChronicle offers to restore a back
 
 Development builds used the same data folder, so existing projects open directly. Version 1.0.0 updates the database from `0011_advanced_editing` to `0012_ai_cameras_templates`, after making a backup.
 
+## Phase 9 development builds
+
+These update the database from `0012_ai_cameras_templates` to `0013_ai_engine`, after making a backup. The update only adds tables and columns. Saved API keys and provider choices stay as they are.
+
 ## Going back
 
 The installer does not replace a newer version with an older one, and an older version refuses a database that a newer one has changed. To go back anyway:

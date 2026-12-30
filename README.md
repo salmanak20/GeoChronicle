@@ -4,7 +4,7 @@
 
 GeoChronicle is a Windows desktop application for making documentary videos about history and geopolitics. It covers the whole way from research and script to maps, narration, editing, and the finished MP4. Projects stay on your computer, and videos are rendered there too.
 
-**Current status:** version 1.0.0. AI providers have been tested only with simulated answers, not with real accounts. What was checked, and how, is in the [QA report](docs/QA-REPORT.md); known limitations are in the [development log](DEVELOPMENT-LOG.md).
+**Current status:** version 1.0.0, with the Gemini-centered AI of Phase 9 on the main branch and not yet in a release. AI providers have been tested only with simulated answers, not with real accounts. What was checked, and how, is in the [QA report](docs/QA-REPORT.md); known limitations are in the [development log](DEVELOPMENT-LOG.md).
 
 ## Download
 
@@ -12,7 +12,7 @@ Get the installer or the portable copy from the [latest release](https://github.
 
 ## Screenshots
 
-The pictures show version 1.0.0 with a small example project.
+The pictures show version 1.0.0 with a small example project. Phase 9 has since added to Content Studio, AI Studio, and Settings.
 
 ### Dashboard
 
@@ -24,7 +24,7 @@ Your projects at a glance: how many are in progress, completed, or still drafts,
 
 ![Content Studio with a storyboard and its first scene](docs/images/content-studio.png)
 
-Research, fact-check, script, storyboard, and narration for one project, each on its own tab. AI can help if you add a key, but storyboards and scenes can also be written by hand.
+Research, analysis, fact-check, script, storyboard, and narration for one project, each on its own tab. AI can help if you add a Google Gemini key, but storyboards and scenes can also be written by hand.
 
 ### Geographic Workspace
 
@@ -54,7 +54,7 @@ Eight starting points with tracks, titles, map movements, and chapters already i
 
 ![AI Studio with the form for creating pictures](docs/images/ai-studio.png)
 
-Pictures, video clips, and narration from OpenAI, Google Gemini, Runway, or ElevenLabs, with your own accounts. This needs an API key, and the provider charges for it.
+Pictures, video clips, and narration from Google Gemini, or optionally OpenAI, Runway, or ElevenLabs, with your own accounts. This needs an API key, and the provider charges for it.
 
 ### Settings
 
@@ -73,7 +73,7 @@ API keys are kept in Windows Credential Manager and are never shown again. Backu
 
 The application is a local-first modular monolith. The Tauri desktop shell owns the native window and operating-system integration. React/TypeScript provides the production interface. A separately packaged local FastAPI process owns application workflows, persistence, jobs, provider adapters, and render orchestration. The frontend/backend boundary and proposed local communication are described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-Projects and research records stay on the user's machine. AI capabilities use replaceable provider adapters; secrets are read server-side from Windows Credential Manager through Python keyring and are not stored in SQLite, source files, or logs. Remote providers receive the topic and source excerpts submitted for the requested operation.
+Projects and research records stay on the user's machine. Google Gemini is the main AI provider, and other adapters are optional; secrets are read server-side from Windows Credential Manager through Python keyring and are not stored in SQLite, source files, or logs. Remote providers receive the topic and source excerpts submitted for the requested operation.
 
 ## Repository layout
 
@@ -129,7 +129,7 @@ Tests refuse to touch `%LOCALAPPDATA%\GeoChronicle`: under test, any database or
 
 ## What each phase added
 
-GeoChronicle was built in eight phases. Each one extended the ones before it.
+GeoChronicle was built in nine phases. Each one extended the ones before it.
 
 ### Phase 1: desktop foundation
 
@@ -149,7 +149,7 @@ Project fields are name (required, up to 200 characters), optional topic (500), 
 
 Content Studio supports research sessions with deduplicated source provenance, claims linked to source evidence, reviewer-controlled claim status, AI fact-check suggestions, structured script drafts and versions, per-section edits/regeneration, storyboard scenes linked to script sections and researched IDs, and sentence-level narration planning with paragraph indexes and duration estimates. Script edits invalidate approval and dependent narration. Narration requires approved linked script sections.
 
-Tavily search and OpenAI-compatible JSON generation are optional adapters. Configure provider IDs/endpoints/model in the app or `.env`; install secrets with `keyring set GeoChronicle tavily` and `keyring set GeoChronicle openai`. Without credentials, local review/editing workflows remain available. See [backend setup](services/backend/README.md). Migration `0003_content_intelligence` adds the new tables while preserving existing projects.
+Since Phase 9, Google Gemini does this work with one key. Tavily search and OpenAI-compatible JSON generation are optional adapters. Configure them in the app or `.env`, and save their keys under Settings. Without credentials, local review/editing workflows remain available. See [backend setup](services/backend/README.md). Migration `0003_content_intelligence` adds the new tables while preserving existing projects.
 
 ### Phase 5: Geographic Workspace
 
@@ -201,6 +201,15 @@ The [video editing guide](docs/VIDEO-EDITING.md) explains each of these and what
 - **Settings** shows provider status, database health, and backups.
 - **Release:** `scripts\build-release.ps1` makes the installer and the portable archive. See [Building a release](docs/BUILDING-A-RELEASE.md).
 
+### Phase 9: one Gemini key for all AI
+
+- **One key:** Google Gemini covers research, analysis, scripts, storyboards, fact-checking, pictures, video, and narration. Tavily, OpenAI, Runway, and ElevenLabs are optional.
+- **Sourced research:** Gemini reads the pages you name. Claims point back to them and stay unverified until you review them.
+- **New in Content Studio:** a chronology, geopolitical analysis, a check of the whole script, script styles, and maps made from a scene's suggestion. Tasks run in the background and can be cancelled.
+- **Settings:** a model for each kind of text, a connection test, and this month's token use.
+
+See [Phase 9: Gemini as the main AI provider](docs/PHASE_9_GEMINI_INTEGRATION.md). It has not been tested with a real Gemini account.
+
 ## Documentation
 
 For users:
@@ -214,6 +223,7 @@ For developers:
 - [Architecture](ARCHITECTURE.md)
 - [AI provider integration](docs/ai-provider-integration.md) and [camera keyframes](docs/CAMERA-KEYFRAMES.md)
 - [Building a release](docs/BUILDING-A-RELEASE.md)
+- [Phase 9: Gemini integration](docs/PHASE_9_GEMINI_INTEGRATION.md) and the [audit before it](docs/PHASE_9_AI_ARCHITECTURE_AUDIT.md)
 - [Phase 8 report](docs/PHASE-8-REPORT.md) and [QA report](docs/QA-REPORT.md)
 - [Development guidelines](DEVELOPMENT-GUIDELINES.md)
 - [Development log and environment audit](DEVELOPMENT-LOG.md)

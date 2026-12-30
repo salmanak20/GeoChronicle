@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from pydantic import field_validator, model_validator
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -13,6 +14,23 @@ class ResearchStart(BaseModel):
     include_primary_sources: bool = True
     region: str | None = Field(default=None, max_length=120)
     date_range: str | None = Field(default=None, max_length=120)
+    # Pages that Gemini should read. It accepts at most 20 in one request.
+    source_urls: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=2048)]] = Field(default_factory=list, max_length=20)
+
+    @field_validator("source_urls")
+    @classmethod
+    def public_addresses(cls, value: list[str]) -> list[str]:
+        for url in value:
+            try:
+                parts = urlsplit(url)
+                host = (parts.hostname or "").rstrip(".")
+            except ValueError:
+                host = ""
+            if not host or parts.scheme not in ("http", "https") or parts.username or any(char.isspace() for char in url):
+                raise ValueError("Use full web addresses that start with https://")
+            if "." not in host or host.endswith((".local", ".internal", ".localhost")) or host.replace(".", "").isdigit():
+                raise ValueError("Only public web pages can be read")
+        return value
 
 
 class ResearchStatus(BaseModel):
@@ -25,6 +43,10 @@ class ResearchStatus(BaseModel):
     error: str | None
     overview: str | None = None
     perspectives: list[str] = Field(default_factory=list)
+    events: list[dict] = Field(default_factory=list)
+    basis: str = "sources"
+    unread_links: list[dict] = Field(default_factory=list)
+    note: str | None = None
     created_at: str
     completed_at: str | None
 
@@ -59,6 +81,7 @@ class ClaimOut(BaseModel):
     verification_status: str
     confidence: float | None
     reviewer_notes: str | None
+    uncertainty: str | None = None
     sources: list[dict]
 
 
@@ -129,7 +152,7 @@ class NarrationSegmentUpdate(BaseModel):
 class ProviderConfigurationUpdate(BaseModel):
     search_provider: Literal["none", "tavily"] | None = None
     search_endpoint: str | None = Field(default=None, max_length=500)
-    ai_provider: Literal["none", "openai_compatible"] | None = None
+    ai_provider: Literal["none", "gemini", "openai_compatible"] | None = None
     ai_endpoint: str | None = Field(default=None, max_length=500)
     ai_model: str | None = Field(default=None, min_length=1, max_length=120)
 

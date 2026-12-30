@@ -108,3 +108,19 @@ The tests ran inside the environment of a desktop app that can keep its own copy
 | `npm audit` | 0 vulnerabilities |
 | Python and Rust packages against the OSV database | No known vulnerability. `chrono`, marked as unmaintained, is in the lock file but is not compiled for Windows |
 | Database, media, and download paths | Restricted; covered by tests |
+
+## Phase 9, after version 1.0.0
+
+Tested on December 30, 2026, on the same computer. This code is not part of the 1.0.0 release.
+
+| Suite | Passed | Failed | Blocked |
+| --- | --- | --- | --- |
+| Backend, `pytest` | 314 | 0 | 0 |
+| Frontend, `vitest` | 180 | 0 | 0 |
+| Rust, unit and lifecycle | 50 | 0 | 0 |
+| Portable copy, `acceptance.py`, 720p | 43 | 0 | 0 |
+| Gemini with a real account | 0 | 0 | 1 |
+
+- **Simulated:** every answer from Gemini. The tests check the exact request, retries, cut-off and malformed answers, wrong keys, missing credit, cancellation, and that no key reaches the log, the database, or the interface.
+- **Real:** the packaged app and backend, the database, FFmpeg, and the update from the 1.0.0 database.
+- **Not repeated:** the installer test and the 1080p run. The installer was built but not installed.

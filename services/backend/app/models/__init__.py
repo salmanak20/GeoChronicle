@@ -83,6 +83,8 @@ class Claim(Base):
     verification_status: Mapped[str] = mapped_column(String(32), nullable=False, default="unverified", index=True)
     confidence: Mapped[float | None] = mapped_column(Float(), nullable=True)
     reviewer_notes: Mapped[str | None] = mapped_column(Text)
+    # Why the AI doubted this claim when it was extracted. Never a verdict.
+    uncertainty: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     session: Mapped[ResearchSession] = relationship(back_populates="claims")
     source_links: Mapped[list["ClaimSource"]] = relationship(back_populates="claim", cascade="all, delete-orphan")
@@ -181,6 +183,8 @@ class StoryboardScene(Base):
     claim_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     source_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     transition_suggestion: Mapped[str | None] = mapped_column(String(300))
+    # Places, a route, and a camera move suggested by the AI. `app.ai.maps` turns it into a map.
+    map_plan: Mapped[dict | None] = mapped_column(JSON)
     storyboard: Mapped[Storyboard] = relationship(back_populates="scenes")
     narration_segments: Mapped[list["NarrationSegment"]] = relationship(back_populates="scene", cascade="all, delete-orphan")
 
@@ -382,3 +386,4 @@ class ProviderConfiguration(Base):
 
 from app.models.production import MediaAsset, ProductionTimeline, RenderJob, TimelineClip, TimelineTrack  # noqa: E402,F401
 from app.models.generation import CameraPreset, GeneratedFile, GenerationJob, TimelineTemplate  # noqa: E402,F401
+from app.models.ai import AiTask, AiUsage  # noqa: E402,F401

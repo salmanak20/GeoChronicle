@@ -1,9 +1,11 @@
-"""Which providers are switched on, whether they can be used now, and the default for each kind of media."""
+"""Which providers are switched on, whether they can be used now, and the preferred model for each kind of work."""
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai import registry
 from app.models import ApplicationSettings, ProviderConfiguration
 from app.services import credentials
 from app.services.generation.http import GenerationError
@@ -11,6 +13,7 @@ from app.services.generation.providers import KINDS, PROVIDERS, Provider
 from app.services.media import MediaError
 
 DEFAULTS_KEY = "generation_defaults"
+TEXT_MODELS_KEY = "text_models"
 PREFIX = "media:"
 
 
@@ -59,8 +62,9 @@ async def check(provider_id: str) -> dict:
     if key is None:
         raise MediaError("credentials_missing", f"Add an API key for {provider.name} first.", 409)
     try:
-        note = await provider.validate(key)
-        return {"ok": True, "code": None, "message": note, "checked_at": datetime.now(UTC).isoformat()}
+        found = await provider.validate(key)
+        details = found if isinstance(found, dict) else {"message": found}
+        return {"ok": True, "code": None, **details, "checked_at": datetime.now(UTC).isoformat()}
     except GenerationError as exc:
         return {"ok": False, "code": exc.code, "message": exc.message, "checked_at": datetime.now(UTC).isoformat()}
 
@@ -76,18 +80,32 @@ def provider_out(provider: Provider, db: Session) -> dict:
     enabled = row is None or row.enabled
     last = (row.configuration or {}).get("check") if row else None
     try:
-        has_key, problem = credentials.exists(provider.credential), None
+        key_source, problem = credentials.source(provider.credential), None
     except MediaError as exc:
-        has_key, problem = False, exc.message
+        key_source, problem = None, exc.message
+    has_key = key_source is not None
     # Only a rejected key makes a provider unusable. A failed connection may be gone by the next try.
     rejected = bool(last and not last["ok"] and last["code"] == "invalid_credentials")
     status = "unavailable" if problem else "no_key" if not has_key else "disabled" if not enabled else "key_rejected" if rejected else "ready"
-    return {**provider.out(), "credential": provider.credential, "enabled": enabled, "has_key": has_key, "status": status, "problem": problem, "last_check": last}
+    return {**provider.out(), "credential": provider.credential, "enabled": enabled, "has_key": has_key, "key_source": key_source, "status": status, "problem": problem, "last_check": last}
+
+
+def _saved(key: str, db: Session) -> dict:
+    row = db.scalar(select(ApplicationSettings).where(ApplicationSettings.setting_key == key))
+    return row.setting_value if row and isinstance(row.setting_value, dict) else {}
+
+
+def _save(key: str, value: dict, db: Session) -> None:
+    row = db.scalar(select(ApplicationSettings).where(ApplicationSettings.setting_key == key))
+    if row is None:
+        db.add(ApplicationSettings(setting_key=key, setting_value=value))
+    else:
+        row.setting_value = value
+    db.commit()
 
 
 def defaults(db: Session) -> dict:
-    row = db.scalar(select(ApplicationSettings).where(ApplicationSettings.setting_key == DEFAULTS_KEY))
-    saved = row.setting_value if row and isinstance(row.setting_value, dict) else {}
+    saved = _saved(DEFAULTS_KEY, db)
     result = {}
     for kind in KINDS:
         choice = saved.get(kind) or {}
@@ -98,13 +116,19 @@ def defaults(db: Session) -> dict:
 
 
 def save_default(kind: str, choice: dict | None, db: Session) -> None:
-    row = db.scalar(select(ApplicationSettings).where(ApplicationSettings.setting_key == DEFAULTS_KEY))
-    value = {**defaults(db), kind: choice}
-    if row is None:
-        db.add(ApplicationSettings(setting_key=DEFAULTS_KEY, setting_value=value))
-    else:
-        row.setting_value = value
-    db.commit()
+    _save(DEFAULTS_KEY, {**defaults(db), kind: choice}, db)
+
+
+def text_models(db: Session) -> dict[str, str]:
+    """The Gemini model for each text task. A choice that is no longer offered falls back to the default."""
+    saved = _saved(TEXT_MODELS_KEY, db)
+    return {task.id: saved[task.id] if registry.text_model(saved.get(task.id)) else registry.DEFAULT_TEXT_MODEL for task in registry.TEXT_TASKS}
+
+
+def save_text_model(task: str, model: str | None, db: Session) -> None:
+    if model is not None and registry.text_model(model) is None:
+        raise MediaError("unknown_model", "This text model is not supported.")
+    _save(TEXT_MODELS_KEY, {**_saved(TEXT_MODELS_KEY, db), task: model}, db)
 
 
 def overview(db: Session) -> dict:
@@ -112,4 +136,6 @@ def overview(db: Session) -> dict:
         research_key, store = credentials.exists("tavily"), None
     except MediaError as exc:
         research_key, store = False, exc.message
-    return {"providers": [provider_out(provider, db) for provider in PROVIDERS.values()], "defaults": defaults(db), "credential_store": "Windows Credential Manager", "credential_store_problem": store, "research_key": research_key}
+    chosen = text_models(db)
+    text = {"default": registry.DEFAULT_TEXT_MODEL, "models": [asdict(model) for model in registry.TEXT_MODELS], "tasks": [{"id": task.id, "label": task.label, "model": chosen[task.id]} for task in registry.TEXT_TASKS]}
+    return {"text": text, "providers": [provider_out(provider, db) for provider in PROVIDERS.values()], "defaults": defaults(db), "credential_store": "Windows Credential Manager", "credential_store_problem": store, "research_key": research_key}

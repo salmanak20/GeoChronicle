@@ -1,12 +1,14 @@
 """Generation jobs: one background event loop, durable status, and validated files.
 
 A request is sent to a provider once. Nothing that could be billed twice is repeated without the user asking.
+Text tasks (`app.ai`) run on the same loop through `start` and `halt`, and keep their own records.
 """
 import asyncio
 import logging
 import shutil
 import threading
 import uuid
+from collections.abc import Awaitable, Callable, Hashable
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,6 +29,7 @@ logger = logging.getLogger("geochronicle.generation")
 ACTIVE = ("queued", "running")
 MAX_ACTIVE = 5
 MAX_CONCURRENT = 3
+MAX_CONCURRENT_TEXT = 2  # Counted apart, so that a long video never holds up a script.
 MAX_JOBS = 500
 MEDIA_KIND = {"image": "image", "video": "video", "speech": "audio"}
 ROOM = {"image": 200 * 1024**2, "video": 500 * 1024**2, "speech": 100 * 1024**2}
@@ -107,7 +110,7 @@ def _finish(job_id: int, project_id: int, kind: str, results: list[Path], note: 
             media.make_thumbnail(path, file_thumbnail(file), info)
             path.replace(folder / name)
         with db_session.SessionLocal() as db:
-            values = {"status": "completed", "stage": "Completed", "progress": 100.0, "error": note, "error_code": "partial_result" if note else None, "finished_at": datetime.now(UTC)}
+            values = {"status": "completed", "stage": "Completed", "progress": 100.0, "error": note[:500] if note else None, "error_code": "partial_result" if note else None, "finished_at": datetime.now(UTC)}
             if db.execute(update(GenerationJob).where(GenerationJob.id == job_id, GenerationJob.status.in_(ACTIVE)).values(**values)).rowcount:
                 db.add_all(stored)
                 db.commit()
@@ -136,28 +139,45 @@ class JobManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._slots: asyncio.Semaphore | None = None
-        self._tasks: dict[int, asyncio.Task] = {}
+        self.text_slots: asyncio.Semaphore | None = None
+        self._tasks: dict[Hashable, asyncio.Task] = {}
         self._side: set[asyncio.Task] = set()
 
     def _running_loop(self) -> asyncio.AbstractEventLoop:
         with self._lock:
             if self._loop is None:
                 self._loop = asyncio.new_event_loop()
-                self._slots = asyncio.Semaphore(MAX_CONCURRENT)
+                self._slots, self.text_slots = asyncio.Semaphore(MAX_CONCURRENT), asyncio.Semaphore(MAX_CONCURRENT_TEXT)
                 self._tasks, self._side = {}, set()
                 self._thread = threading.Thread(target=self._loop.run_forever, name="geochronicle-generation", daemon=True)
                 self._thread.start()
             return self._loop
 
     def submit(self, job_id: int) -> None:
+        self.start(job_id, lambda: self._run(job_id))
+
+    def start(self, key: Hashable, work: Callable[[], Awaitable[None]]) -> None:
         loop = self._running_loop()
 
-        def start() -> None:
-            task = loop.create_task(self._run(job_id))
-            self._tasks[job_id] = task
-            task.add_done_callback(lambda _: self._tasks.pop(job_id, None))
+        def begin() -> None:
+            task = loop.create_task(work())
+            self._tasks[key] = task
+            task.add_done_callback(lambda _: self._tasks.pop(key, None))
 
-        loop.call_soon_threadsafe(start)
+        loop.call_soon_threadsafe(begin)
+
+    def halt(self, key: Hashable) -> None:
+        """Stop work and return once it has ended. Its record must already say that it was cancelled."""
+        if self._loop is None:
+            return
+        with suppress(TimeoutError):
+            asyncio.run_coroutine_threadsafe(self._end(key), self._loop).result(10)
+
+    async def _end(self, key: Hashable) -> None:
+        task = self._tasks.get(key)
+        if task:
+            task.cancel()
+            await asyncio.wait([task])
 
     def cancel(self, job_id: int) -> None:
         """Mark the job cancelled, then stop it. Returns once its files are gone."""
@@ -173,10 +193,7 @@ class JobManager:
             asyncio.run_coroutine_threadsafe(self._stop(job_id, provider, remote_id), self._loop).result(10)
 
     async def _stop(self, job_id: int, provider, remote_id: str | None) -> None:
-        task = self._tasks.get(job_id)
-        if task:
-            task.cancel()
-            await asyncio.wait([task])
+        await self._end(job_id)
         if provider and remote_id:
             side = asyncio.get_running_loop().create_task(self._cancel_remote(provider, remote_id))
             self._side.add(side)
@@ -241,18 +258,18 @@ class JobManager:
         async def remember(remote_id: str) -> None:
             await asyncio.shield(asyncio.to_thread(_update, job_id, remote_id=remote_id))
 
-        task = Task(model, job["request"], job["key"], job["work"], job["picture"], job["remote_id"], report, remember)
+        task = Task(model, job["request"], job["key"], job["work"], job["picture"], job["remote_id"], report, remember, job["project_id"])
         try:
             note = None
             try:
                 await job["provider"].generate(task)
             except GenerationError as exc:
                 finished = [path for path in task.files if path.is_file() and path.stat().st_size]
-                if model.kind != "image" or not finished:
+                if not finished or model.kind != "image" and task.partial is None:
                     raise
-                # Pictures that already arrived were paid for, so they are kept.
+                # What already arrived was paid for, so it is kept.
                 task.files = finished
-                note = f"{len(finished)} of {job['request']['count']} pictures arrived. {exc.message}"
+                note = task.partial or f"{len(finished)} of {job['request']['count']} pictures arrived. {exc.message}"
             await report("Checking the result")
             finish = asyncio.ensure_future(asyncio.to_thread(_finish, job_id, job["project_id"], job["kind"], task.files, note))
             try:

@@ -38,8 +38,7 @@ function setupInvoke() {
       case "update_script_section": savedNarration = []; return { ...script, sections: [{ ...section, content: "Edited opening.", approved: false }] };
       case "set_script_section_approval": return { script_id: 50, section_key: "hook", approved: true };
       case "save_provider_configuration": return { search_provider: "tavily", search_endpoint: "https://search.example/api", search_available: true, ai_provider: "openai_compatible", ai_endpoint: "https://model.example/v1/chat/completions", ai_model: "test-model", ai_available: true, credentials_store: "Windows Credential Manager" };
-      case "generate_script": return script;
-      case "generate_storyboard": return board;
+      case "list_ai_tasks": return [];
       case "update_storyboard_scene": return scene;
       case "prepare_narration": return { storyboard_id: 70, words_per_minute: 145, segments: [{ id: 80, scene_id: 60, scene_number: 1, segment_number: 1, paragraph_number: 1, text: "A record surfaced.", estimated_duration_seconds: 0.8 }] };
       case "update_narration_segment": return { id: 80, scene_id: 60, segment_number: 1, paragraph_number: 1, text: "Edited sentence.", estimated_duration_seconds: 0.8 };

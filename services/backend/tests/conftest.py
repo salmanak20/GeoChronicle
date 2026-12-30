@@ -12,6 +12,7 @@ from pathlib import Path
 
 for name in [key for key in os.environ if key.startswith("GEOCHRONICLE_")]:
     del os.environ[name]
+os.environ.pop("GEMINI_API_KEY", None)  # Tests must never find a real key.
 _scratch = tempfile.TemporaryDirectory(prefix="geochronicle-tests-", ignore_cleanup_errors=True)
 os.environ["GEOCHRONICLE_TEST_MODE"] = "1"
 os.environ["GEOCHRONICLE_DATA_DIR"] = _scratch.name

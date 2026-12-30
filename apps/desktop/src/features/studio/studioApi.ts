@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { MediaAsset } from "../../types/production";
-import type { AiModel, AiOverview, AiProvider, GenerationJob, GenerationKind, GenerationRequest, ModelChoice, Voice } from "../../types/studio";
+import type { AiModel, AiOverview, AiProvider, AiUsage, GenerationJob, GenerationKind, GenerationRequest, ModelChoice, Voice } from "../../types/studio";
 
 export const studioApi = {
   providers: () => invoke<AiOverview>("ai_providers"),
@@ -8,6 +8,8 @@ export const studioApi = {
   check: (provider: string) => invoke<AiOverview>("check_ai_provider", { provider }),
   voices: (provider: string) => invoke<Voice[]>("ai_voices", { provider }),
   setDefault: (kind: GenerationKind, choice: ModelChoice | null) => invoke<AiOverview>("set_ai_default", { kind, choice }),
+  setTextModel: (task: string, model: string | null) => invoke<AiOverview>("set_text_model", { task, model }),
+  usage: () => invoke<AiUsage>("ai_usage"),
   saveKey: (name: string, key: string) => invoke<void>("save_ai_credential", { name, key }),
   deleteKey: (name: string) => invoke<void>("delete_ai_credential", { name }),
   jobs: (projectId: number) => invoke<GenerationJob[]>("list_generations", { projectId }),

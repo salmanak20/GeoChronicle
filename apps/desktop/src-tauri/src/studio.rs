@@ -1,4 +1,4 @@
-//! AI generation, map cameras, timeline templates, and database care (Phase 8).
+//! AI generation and text tasks, map cameras, timeline templates, and database care (Phases 8 and 9).
 //!
 //! As elsewhere, file paths stay on this side: files are picked and saved through native dialogs. API keys
 //! pass through once on their way to Windows Credential Manager and are never read back.
@@ -95,6 +95,54 @@ pub fn save_ai_credential(manager: Manager, name: String, key: String) -> Result
 pub fn delete_ai_credential(manager: Manager, name: String) -> Result<(), String> {
     let path = format!("/ai/credentials/{}", plain(&name)?);
     call(&manager, Method::DELETE, path, None).map(|_| ())
+}
+
+// ── AI engine ────────────────────────────────────────────────────────────────
+
+#[tauri::command(async)]
+pub fn set_text_model(
+    manager: Manager,
+    task: String,
+    model: Option<String>,
+) -> Result<Value, String> {
+    let body = json!({"task": task, "model": model});
+    call(&manager, Method::PUT, "/ai/text-models".into(), Some(body))
+}
+
+#[tauri::command(async)]
+pub fn ai_usage(manager: Manager) -> Result<Value, String> {
+    call(&manager, Method::GET, "/ai/usage".into(), None)
+}
+
+#[tauri::command(async)]
+pub fn list_ai_tasks(manager: Manager, project_id: i64) -> Result<Value, String> {
+    let path = format!("/projects/{project_id}/ai/tasks");
+    call(&manager, Method::GET, path, None)
+}
+
+/// Returns at once. The answer is written in the backend, which may take longer than a request waits.
+#[tauri::command(async)]
+pub fn start_ai_task(manager: Manager, project_id: i64, payload: Value) -> Result<Value, String> {
+    let path = format!("/projects/{project_id}/ai/tasks");
+    call(&manager, Method::POST, path, Some(payload))
+}
+
+#[tauri::command(async)]
+pub fn cancel_ai_task(manager: Manager, project_id: i64, task_id: i64) -> Result<Value, String> {
+    let path = format!("/projects/{project_id}/ai/tasks/{task_id}/cancel");
+    call(&manager, Method::POST, path, None)
+}
+
+#[tauri::command(async)]
+pub fn delete_ai_task(manager: Manager, project_id: i64, task_id: i64) -> Result<(), String> {
+    let path = format!("/projects/{project_id}/ai/tasks/{task_id}");
+    call(&manager, Method::DELETE, path, None).map(|_| ())
+}
+
+#[tauri::command(async)]
+pub fn create_scene_map(manager: Manager, project_id: i64, scene_id: i64) -> Result<Value, String> {
+    let path = format!("/projects/{project_id}/storyboard-scenes/{scene_id}/map");
+    call(&manager, Method::POST, path, None)
 }
 
 // ── Generation ───────────────────────────────────────────────────────────────

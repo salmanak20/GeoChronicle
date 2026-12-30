@@ -44,7 +44,7 @@ beforeEach(() => {
 });
 
 const show = (more: Partial<Parameters<typeof ProductionWorkspace>[0]> = {}) => { const onRender = vi.fn(); const view = render(<ProductionWorkspace projectId={3} render={null} onRender={onRender} onSelectProject={() => {}} onBack={() => {}} {...more} />); return { onRender, ...view }; };
-const ready = async () => { await screen.findByRole("region", { name: "Production timeline" }); return userEvent.setup(); };
+const ready = async () => { await screen.findByRole("region", { name: "Production timeline" }); await act(async () => {}); /* The preview follows the clock from just after it appears. */ return userEvent.setup(); };
 const withClips = (...items: Timeline["tracks"][number]["clips"]) => { stored!.tracks[0].clips = items; };
 const still = (uid: string, start_ms: number, duration_ms: number, more = {}) => makeClip({ kind: "geo_scene", geo_scene_id: 21, uid, label: uid, start_ms, duration_ms, ...more });
 

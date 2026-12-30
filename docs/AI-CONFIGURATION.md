@@ -1,21 +1,23 @@
-# AI guide: pictures, video, and narration
+# AI guide
 
-**AI Studio** creates material with your own accounts at AI providers. Nothing is sent until you choose **Generate**, and providers charge your account for each request. GeoChronicle works fully without AI.
+One Google Gemini key is enough for every AI feature: research, scripts, storyboards, and fact-checking in **Content Studio**, and pictures, video, and narration in **AI Studio**. Nothing is sent until you start a task, and providers may charge your account for it. GeoChronicle works fully without AI.
 
 ## Setting up a provider
 
-1. Get an API key from the provider. **Settings → AI providers** has a link to the right page for each.
-2. Paste it there and choose **Save key**, then check it. The check uses a free request.
+1. Create a Gemini key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey). The other providers are optional; **Settings → AI providers** names the right page for each.
+2. Paste it there and choose **Save key**, then **Test connection**. The test uses a free request. It cannot tell whether billing is turned on, which pictures and video need.
 3. Optional: under **Preferred models**, choose which model AI Studio offers first.
 
 | Provider | Pictures | Video | Speech |
 | --- | --- | --- | --- |
+| **Google Gemini** | Nano Banana 3, Nano Banana 2 Lite | Gemini Omni 1.2 Flash (3–15 s, with sound) | Gemini 3.8 Flash TTS, Flash-Lite TTS |
 | OpenAI | GPT Image 2.6 Flare, 2.6 Sunburst | – | – |
-| Google Gemini | Nano Banana 3, Nano Banana 2 Lite | Gemini Omni 1.2 Flash (3–15 s, with sound) | Gemini 3.8 Flash TTS, Flash-Lite TTS |
 | Runway | – | Gen-4.5 (2–10 s, silent), Veo 3.1, Veo 3.1 Fast (4, 6, or 8 s) | – |
 | ElevenLabs | – | – | Multilingual v2, Eleven v4, Flash v2.5 |
 
-OpenAI is offered for pictures only, because it has ended its video API and ends its speech API on January 6, 2027. The same OpenAI key also serves research and scripts in Content Studio. **Tavily** is used only for web research there.
+OpenAI is offered for pictures only, because it has ended its video API and ends its speech API on January 6, 2027. The same OpenAI key also serves the optional OpenAI-compatible text provider in Content Studio. **Tavily** is optional and finds sources for research.
+
+**With a free Gemini account, Google may use what you send to improve its products, and people may read it.** Do not send private material. Google allows the Gemini API only for adults.
 
 **Use this provider** switches a provider off without removing its key. **Remove key** deletes the key from this computer; to make it useless everywhere, revoke it at the provider as well.
 
@@ -23,13 +25,25 @@ OpenAI is offered for pictures only, because it has ended its video API and ends
 
 Keys are stored by Windows Credential Manager for your Windows account. They are not in the database, backups, log, or project files, and the interface can never read a saved key back. Each key is sent only to its own provider.
 
-## Creating something
+## Research, scripts, and storyboards
+
+These are in **Content Studio**. They run in the background, so you can keep working or close the page.
+
+- **Research:** enter links to public pages, one per line. Gemini reads them and extracts claims that point back to them. Without links or Tavily, it writes from general knowledge; such claims have no sources, and you must check each one.
+- **Analysis:** a report that keeps what your claims say apart from interpretation.
+- **Fact-check → Check script:** compares the script with your claims and lists statements to look at. It changes nothing.
+- **Script:** choose a style and an audience.
+- **Storyboard:** scenes can bring a map suggestion. **Create map** makes a map you can edit. Check every position, because the AI only estimates them.
+
+The model for each kind of text is chosen under **Settings → AI providers → Text models**.
+
+## Pictures, video, and narration
 
 Open a project in **AI Studio** and choose pictures, video, or narration. The form shows only what the chosen model supports.
 
 - **Pictures:** describe the subject, period, light, and viewpoint. Up to four at a time.
 - **Video:** from text alone, or from a picture in the media library as the first frame. A **negative prompt** is offered for Veo models only; for others, say in the description what should be missing.
-- **Narration:** write text, or choose a sentence from the storyboard's narration. Pick a voice, and then either a description of how to say it (Gemini) or voice settings and speed (ElevenLabs).
+- **Narration:** write text, or choose a sentence from the storyboard's narration. Pick a voice, and then either a description of how to say it (Gemini) or voice settings and speed (ElevenLabs). Gemini records long text in parts and joins them.
 
 Work continues while you use other pages. Progress is shown in percent only when the provider reports it.
 
@@ -66,7 +80,8 @@ Deleting a result does not remove what you imported.
 
 ## Limitations
 
-- **The connections have not been tested with real accounts.** They follow each provider's published reference as of December 29, 2026, and are tested against simulated answers. Your first request is therefore a real test: start with one small picture.
+- **The connections have not been tested with real accounts.** They follow each provider's published reference as of December 30, 2026, and are tested against simulated answers. Your first request is therefore a real test: start with one small picture.
 - Prices are not shown. Look them up at the provider.
 - Models are a fixed list, and new ones need an update of GeoChronicle.
-- At most five requests can be waiting or running in a project, three of them at the same time.
+- At most five requests for pictures, video, or narration can be waiting or running in a project, three of them at the same time. Text tasks are counted separately, two at a time.
+- AI is not an authority on history. Review every claim before you publish it.

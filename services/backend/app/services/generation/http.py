@@ -17,9 +17,11 @@ BACKOFF_SECONDS = 2.0
 class GenerationError(Exception):
     """A provider problem, in words that are safe to show and store."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, not_started: bool = False, retry_after: int | None = None):
         super().__init__(message)
         self.code, self.message = code, message[:500]
+        # Whether the provider certainly did no work, so that asking again cannot cost twice.
+        self.not_started, self.retry_after = not_started, retry_after
 
 
 # Replaced by tests with a mock transport. Production always uses real connections.
@@ -35,7 +37,7 @@ def redact(text: str, key: str) -> str:
     """Remove the key, and anything shaped like one, from text that a provider sent back."""
     if key:
         text = text.replace(key, "[key]")
-    text = re.sub(r"\b(?:sk|key|xi|AIza)[-_A-Za-z0-9*.]{8,}", "[key]", text)
+    text = re.sub(r"\b(?:sk|key|xi|AIza|AQ\.)[-_A-Za-z0-9*.]{8,}", "[key]", text)
     return " ".join(text.split())[:300]
 
 
@@ -74,15 +76,17 @@ def error_for(name: str, status: int, body: bytes, headers: httpx.Headers, key: 
         return GenerationError("invalid_credentials", f"{name} did not accept the saved API key. Check it in Settings.")
     if status == 402 or code in _CREDIT_CODES:
         return GenerationError("insufficient_credits", f"Your {name} account has no credit or quota left for this request. Check its billing page.")
+    if code == "failed_precondition":
+        return GenerationError("account_setup_needed", f"{name} needs something set up on your account first, such as billing.{said}")
     if status == 403:
         return GenerationError("not_permitted", f"This {name} API key is not allowed to do that. Check the key's permissions and your account's region.{said}")
     if status == 429:
         wait = headers.get("retry-after", "")
-        return GenerationError("rate_limited", f"{name} is limiting requests. Try again {f'in {wait} seconds' if wait.isdigit() else 'in a minute'}.")
+        return GenerationError("rate_limited", f"{name} is limiting requests. Try again {f'in {wait} seconds' if wait.isdigit() else 'in a minute'}.", not_started=True, retry_after=int(wait) if wait.isdigit() else None)
     if status == 404:
         return GenerationError("not_found", f"{name} could not find this model, voice, or result.{said}")
     if status >= 500:
-        return GenerationError("provider_unavailable", f"{name} is not available right now (HTTP {status}). Try again later.")
+        return GenerationError("provider_unavailable", f"{name} is not available right now (HTTP {status}). Try again later.", not_started=status == 503)
     return GenerationError("request_rejected", f"{name} rejected the request (HTTP {status}).{said}")
 
 
@@ -98,8 +102,8 @@ async def request(name: str, key: str, method: str, url: str, *, headers: dict[s
             if response.status_code >= 300:
                 raise error_for(name, response.status_code, bytes(body), response.headers, key)
             return bytes(body)
-    except httpx.ConnectTimeout as exc:
-        raise GenerationError("provider_unreachable", f"{name} could not be reached. Check your internet connection.") from exc
+    except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
+        raise GenerationError("provider_unreachable", f"{name} could not be reached. Check your internet connection.", not_started=True) from exc
     except httpx.TimeoutException as exc:
         raise GenerationError("timeout", f"{name} took too long to answer. The request may still have been charged; check your account before trying again.") from exc
     except httpx.HTTPError as exc:
