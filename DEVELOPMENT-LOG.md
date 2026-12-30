@@ -440,6 +440,7 @@ AI image, video, and speech generation; animated map cameras; timeline templates
 - OpenAI shut down its video API in September 2026, and its speech API ends in January 2027. Neither was built.
 - SQLite returns times without a zone. The AI Studio showed them five hours off until the API marked them as UTC.
 - Rust writes source paths into the program, and with them the builder's account name. The release script removes them.
+- The icons were still the ones Tauri generates for a new project. They are now made from `icons/icon.svg`, the mark in the app's sidebar.
 - FFmpeg draws ASS shapes on one thread. Drawing a moving map in up to four parts at once took 11.1 instead of 17.1 seconds for 180 frames at 1080p.
 
 ### Changes

@@ -92,6 +92,7 @@ The tests ran inside the environment of a desktop app that can keep its own copy
 
 - AI Studio showed times in UTC as if they were local.
 - The released program contained the builder's account name in source paths.
+- The program, the installer, and the shortcuts had Tauri's standard icon instead of GeoChronicle's.
 - `SHA256SUMS.txt` had Windows line endings, which `sha256sum -c` cannot read.
 - Adjacent rows in the AI Studio form had no space between them.
 - Two published advisories, in `serde_json` and `pytest`.
