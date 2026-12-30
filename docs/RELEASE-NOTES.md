@@ -26,3 +26,5 @@ The first version with an installer. It needs no separate Python or FFmpeg.
 - The interface is in English. Titles and subtitles can be in any language your fonts support.
 
 Upgrading from a development build: [Upgrading](UPGRADING.md). Included software and licenses: `THIRD-PARTY-NOTICES.txt` in the program folder.
+
+The program includes FFmpeg 9.0.2 (full build from gyan.dev) under the GNU GPL, version 3. Its source code is at [FFmpeg commit 946fcce07b](https://github.com/FFmpeg/FFmpeg/commit/946fcce07b), and the build's libraries are listed in `ffmpeg\README.txt`.

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The mark from the app's sidebar. The other icons are made from this file with "npm run tauri icon". -->
+  <g transform="rotate(-8 512 512)">
+    <rect x="72" y="72" width="880" height="880" rx="255" fill="#c6a66b"/>
+    <g fill="#1d1b16">
+      <rect x="327" y="370" width="85" height="284" rx="42"/>
+      <rect x="469" y="270" width="85" height="483" rx="42"/>
+      <rect x="611" y="327" width="85" height="369" rx="42"/>
+    </g>
+  </g>
+</svg>
