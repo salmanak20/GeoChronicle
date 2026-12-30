@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 from pydantic import field_validator, model_validator
 
@@ -44,6 +44,11 @@ class SourceOut(BaseModel):
     provenance: dict
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("retrieved_at")
+    @classmethod
+    def retrieved_at_is_utc(cls, value: datetime) -> datetime:
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 class ClaimOut(BaseModel):

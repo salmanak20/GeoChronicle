@@ -129,6 +129,12 @@ describe("preview", () => {
     stored.tracks[0].clips = [map("first", 0, 4000, { effects: { ...NEUTRAL, easing: "linear", opacity: 0.5, look: "sepia", move_to: { scale: 2, x: 10, y: 0 } } })]; await open(); seek(2000);
     const picture = within(screen.getByLabelText("Timeline preview")).getByAltText("first"), layer = picture.parentElement!; expect(layer.style.transform).toBe("translate(5%, 0%) scale(1.5)"); expect(layer.style.opacity).toBe("0.5"); expect(picture.style.filter).toContain("grade-first"); expect(layer.querySelector("feColorMatrix")!.getAttribute("values")).toMatch(/^0\.36156 0\.70748/);
   });
+  it("draws a map with a moving camera live, and its picture until the map has loaded", async () => {
+    const answer = invoke.getMockImplementation()!; let loaded: (value: unknown) => void = () => {};
+    invoke.mockImplementation((command: string, args) => command === "production_sources" ? Promise.resolve({ storyboards: [], geo_scenes: [{ ...scene(21, "Trade map"), camera_ms: 4000 }] }) : command === "get_geo_scene" ? new Promise(resolve => { loaded = resolve; }) : answer(command, args));
+    await open(); const stage = within(screen.getByLabelText("Timeline preview")); expect(stage.getByAltText("first")).toBeInTheDocument(); expect(invoke).toHaveBeenCalledWith("get_geo_scene", { projectId: 3, sceneId: 21 });
+    await act(async () => loaded({ id: 21, name: "Trade map", center_lat: 0, center_lon: 0, zoom: 2, camera: { keyframes: [] }, overlays: [], markers: [], routes: [], regions: [], layers: [] })); expect(stage.getByRole("img", { name: "first" }).tagName).toBe("CANVAS");
+  });
   it("admits that a dissolve is only approximated", async () => {
     stored.tracks[0].clips[1] = map("second", 4000, 4000, { crossfade_ms: 2000, effects: { ...NEUTRAL, transition: "dissolve" } }); await open(); expect(screen.queryByText(/shows this dissolve as a fade/)).toBeNull(); seek(4500);
     expect(screen.getByText(/shows this dissolve as a fade/)).toBeInTheDocument(); expect(Number(within(screen.getByLabelText("Timeline preview")).getByAltText("second").parentElement!.style.opacity)).toBeCloseTo(0.1875);

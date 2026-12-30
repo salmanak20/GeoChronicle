@@ -1,28 +1,38 @@
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import inspect
 from sqlalchemy import update
 
 from app.api.router import router
+from app.core import paths
 from app.core.config import settings
 from app.core.logging import configure_logging
 from app.db.session import configure_database
 from app.db import session as db_session
 from app.models import ProviderConfiguration
 from sqlalchemy import select
-from app.services import render
+from app.services import backup, render
+from app.services.generation import jobs
 from app.services.media import MediaError
 
 
+logger = logging.getLogger("geochronicle")
+
+
 def migrate_database(engine=None) -> None:
-    config = Config(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
+    root = paths.resource_root()
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("script_location", str(root / "app" / "db" / "migrations").replace("%", "%%"))
     config.set_main_option("sqlalchemy.url", settings.resolved_database_url().replace("%", "%%"))
+    script = ScriptDirectory.from_config(config)
+    backup.prepare_for_migration({revision.revision for revision in script.walk_revisions()}, script.get_current_head())
     engine = engine or configure_database()
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
@@ -50,8 +60,14 @@ def migrate_database(engine=None) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    engine = configure_database()
-    migrate_database(engine)
+    app.state.startup_error = None
+    try:
+        engine = configure_database()
+        migrate_database(engine)
+    except Exception as exc:
+        app.state.startup_error = exc  # `run.py` turns this into an exit code for the desktop app.
+        logger.exception("The database could not be opened")
+        raise
     if db_session.SessionLocal is not None:
         db = db_session.SessionLocal()
         try:
@@ -75,7 +91,9 @@ async def lifespan(app: FastAPI):
         )
     with db_session.SessionLocal() as db:
         render.recover_interrupted_jobs(db)
+        jobs.recover(db)
     yield
+    jobs.manager.shutdown()
     render.manager.shutdown()
 
 
@@ -86,7 +104,6 @@ app.include_router(router)
 @app.exception_handler(Exception)
 async def exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": {"code": "internal_error", "message": "An unexpected error occurred"}})
-
 
 
 @app.exception_handler(MediaError)

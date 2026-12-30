@@ -24,7 +24,7 @@ from app.core.config import settings
 from app.db import session as db_session
 from app.models import GeoScene, Project, ProductionTimeline, RenderJob, TimelineClip
 from app.schemas.production import Effects, ExportSettings, Placement, RenderRequest, SubtitleStyle, TextStyle
-from app.services import effects as fx, graphics, titles
+from app.services import effects as fx, graphics, map_render, titles
 from app.services.media import (
     IMAGE_DEMUXERS, SAFE_INPUT, MediaError, asset_path, bind_to_backend_lifetime, find_tool, renders_dir, require_engine, require_free_space, run_tool,
 )
@@ -64,6 +64,8 @@ class Visual:
     base: bool  # On the lowest track, so letterbox bars are opaque black.
     effects: Effects = field(default_factory=Effects)
     is_text: bool = False  # Drawn on a transparent frame.
+    shot: map_render.Shot | None = None  # A map with a moving camera or pictures.
+    drawn_from: int | None = None  # First clip frame in `source`, for a map that was drawn frame by frame.
 
     @property
     def end(self) -> int:
@@ -205,7 +207,7 @@ def _load_maps(project_id: int, sources: Sources, db: Session) -> dict[int, GeoS
 def _visual(clip: TimelineClip, tail_ms: int, base: bool, sources: Sources, maps: dict[int, GeoScene], plan: Plan, frame) -> Visual:
     start, end = frame(clip.start_ms), max(frame(clip.start_ms) + 1, frame(clip.start_ms + clip.duration_ms))
     asset, effects = sources.assets.get(clip.asset_id), Effects(**(clip.effects or {}))
-    path = demuxer = still = media_seconds = None
+    path = demuxer = still = media_seconds = shot = None
     source_in = 0.0
     if asset is not None:
         path = asset_path(asset)
@@ -223,8 +225,11 @@ def _visual(clip: TimelineClip, tail_ms: int, base: bool, sources: Sources, maps
         if clip.kind == "storyboard_scene":
             linked = sources.maps_by_scene.get(clip.storyboard_scene_id)
             geo = maps.get(linked.id) if linked else None
-        still = graphics.map_ass(geo, width, height) if geo else graphics.card_ass(sources.scenes[clip.storyboard_scene_id], width, height)
-    return Visual(start, end - start, path, demuxer, still, source_in, media_seconds, frame(clip.fade_in_ms), frame(clip.fade_out_ms), frame(clip.crossfade_ms), frame(tail_ms), clip.fit == "cover", base, effects, clip.kind == "text")
+        if geo and (geo.camera or geo.overlays):
+            shot = map_render.shot(geo, sources.map_pictures, clip.source_in_ms)
+        else:
+            still = graphics.map_ass(geo, width, height) if geo else graphics.card_ass(sources.scenes[clip.storyboard_scene_id], width, height)
+    return Visual(start, end - start, path, demuxer, still, source_in, media_seconds, frame(clip.fade_in_ms), frame(clip.fade_out_ms), frame(clip.crossfade_ms), frame(tail_ms), clip.fit == "cover", base, effects, clip.kind == "text", shot)
 
 
 def split_chunks(plan: Plan) -> list[tuple[int, int]]:
@@ -288,7 +293,13 @@ def visual_command(plan: Plan, begin: int, end: int, stills: dict[int, Path], ou
             continue
         offset, count, source = low - clip.start, high - low, inputs.count("-i")
         chain: list[str] = []
-        if clip.media_seconds is None:
+        if clip.drawn_from is not None:
+            # The file holds exactly the frames of this clip. Seeking a quarter frame early lands on the right one.
+            position = max(0.0, (offset - clip.drawn_from - 0.25) / fps)
+            inputs += ["-ss", f"{position:.6f}", "-t", f"{count / fps + 0.5:.4f}", *SAFE_INPUT, "-i", str(clip.source)]
+            chain += [f"fps={fps}:start_time=0"]
+            hold = False
+        elif clip.media_seconds is None:
             inputs += ["-f", clip.demuxer or "png_pipe", *SAFE_INPUT, "-i", str(clip.source or stills[index])]
             hold = True
         else:
@@ -512,13 +523,38 @@ def _work_dir(job_id: int) -> Path:
     return settings.resolved_media_dir() / "work" / f"job-{job_id}"
 
 
+def _draw_moving_maps(run: _Run, plan: Plan, work: Path) -> float:
+    """Draw every animated map into its own file, and return the progress reached."""
+    moving = [(clip, max(0, plan.first - clip.start), min(clip.end, plan.last) - clip.start) for clip in plan.visuals if clip.shot and clip.shot.moves and clip.start < plan.last and clip.end > plan.first]
+    total = sum(last - first for _, first, last in moving)
+    if not total:
+        return 5
+    # Drawing a map frame takes roughly as long as encoding a frame of video.
+    share, done = 80 * total / (total + plan.frames), 0
+    for number, (clip, first, last) in enumerate(moving):
+        stage = "Drawing map movement" if len(moving) == 1 else f"Drawing map movement, map {number + 1} of {len(moving)}"
+
+        def draw(args: list[str], before: int, after: int, longest: int, done: int = done, stage: str = stage) -> None:
+            run.ffmpeg(args, work, max(1, longest) / plan.fps, stage, 5 + share * (done + before) / total, 5 + share * (done + after) / total)
+
+        clip.source = map_render.sequence(clip.shot, first, last, plan.fps, *clip.still_size(plan), work, f"map{number}", draw)
+        clip.drawn_from = first
+        done += last - first
+    return 5 + share
+
+
 def _render(run: _Run, plan: Plan, work: Path, final: Path) -> dict:
     run.report("Drawing maps and titles", 1, force=True)
     stills: dict[int, Path] = {}
     for index, clip in enumerate(plan.visuals):
         run.check()
-        if clip.still and clip.start < plan.last and clip.end > plan.first:
+        if clip.start >= plan.last or clip.end <= plan.first:
+            continue
+        if clip.still:
             stills[index] = graphics.render_still(clip.still, *clip.still_size(plan), transparent=clip.is_text)
+        elif clip.shot and not clip.shot.moves:
+            stills[index] = map_render.still(clip.shot, *clip.still_size(plan))
+    video_from = _draw_moving_maps(run, plan, work)
 
     chunks = split_chunks(plan)
     names = []
@@ -528,7 +564,7 @@ def _render(run: _Run, plan: Plan, work: Path, final: Path) -> dict:
         for file_name, content in files.items():
             (work / file_name).write_text(content, encoding="utf-8")
         stage = "Rendering video" if len(chunks) == 1 else f"Rendering video, part {number + 1} of {len(chunks)}"
-        low, high = (5 + 80 * (edge - plan.first) / plan.frames for edge in (begin, end))
+        low, high = (video_from + (85 - video_from) * (edge - plan.first) / plan.frames for edge in (begin, end))
         run.ffmpeg(args, work, (end - begin) / plan.fps, stage, low, high)
         names.append(name)
 
@@ -639,7 +675,9 @@ def start_render(timeline: ProductionTimeline, request: RenderRequest, db: Sessi
     require_engine()
     plan = build_plan(timeline, request, db)
     # Chunks and the joined file exist together briefly, so allow for twice a generous bitrate.
-    require_free_space(settings.resolved_media_dir(), math.ceil(plan.seconds * plan.width * plan.height * 0.6))
+    # Moving maps are drawn into lossless files first; flat map colours need well under a byte per pixel.
+    map_frames = sum(clip.length + clip.tail for clip in plan.visuals if clip.shot and clip.shot.moves)
+    require_free_space(settings.resolved_media_dir(), math.ceil((plan.seconds * 0.6 + map_frames * 0.5) * plan.width * plan.height))
     job = RenderJob(project_id=timeline.project_id, timeline_id=timeline.id, kind=request.kind, settings={
         "width": plan.width, "height": plan.height, "fps": plan.fps, "quality": plan.quality, "start_ms": round(plan.first * 1000 / plan.fps), "duration_ms": round(plan.seconds * 1000),
         "timeline_name": timeline.name, "timeline_revision": timeline.revision,

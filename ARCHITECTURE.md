@@ -2,11 +2,11 @@
 
 ## Status
 
-This document records the implemented Phase 1–7 foundation. Features not listed as implemented remain planned.
+This document describes GeoChronicle 1.0.0 (Phases 1–8). Later sections extend earlier ones. Where an earlier phase describes something as future work, [Phase 8](#phase-8-production-release) says what was built.
 
 ## System shape
 
-GeoChronicle will begin as a modular monolith split across two local processes:
+GeoChronicle is a modular monolith split across two local processes:
 
 1. **Desktop process:** Tauri 2 and Rust provide the native Windows window, app lifecycle, scoped filesystem access, operating-system integration, and startup/shutdown of the backend sidecar. React, TypeScript, Vite, Tailwind CSS, and Zustand provide the user interface and its presentation state.
 2. **Backend process:** A separately packaged Python 3.12 process using FastAPI owns product workflows, validation, project metadata, persistent jobs, provider adapters, and render orchestration. SQLAlchemy 2 and SQLite provide local persistence; Alembic manages schema changes; Pydantic validates API payloads.
@@ -15,7 +15,7 @@ The modules should remain in one product repository and be separated by explicit
 
 ## Desktop/backend communication
 
-Rust starts and supervises the Python sidecar and stops it when the desktop application exits. React requests domain operations through Tauri IPC; Rust sends typed requests to the local versioned FastAPI API, keeping the backend URL and launch token out of the webview. WebSockets are reserved for future job progress. The API contract is represented by Pydantic schemas, Rust IPC types, and matching TypeScript interfaces.
+Rust starts and supervises the Python sidecar and stops it when the desktop application exits. React requests domain operations through Tauri IPC; Rust sends typed requests to the local versioned FastAPI API, keeping the backend URL and launch token out of the webview. Job progress is polled. The API contract is represented by Pydantic schemas, Rust IPC types, and matching TypeScript interfaces.
 
 The service is local-only: it binds to loopback and uses a per-launch secret for backend requests. The OS-assigned port is managed by Rust. Tauri exposes only the default core capability; no general filesystem or shell access is granted.
 
@@ -35,7 +35,7 @@ Long-running generation and rendering operations will run as persistent backend 
 
 ## AI provider adapters
 
-Text research and content generation use narrow `SearchProvider` and `AIProvider` interfaces, with optional Tavily and OpenAI-compatible adapters. Provider selection and non-secret endpoints/model are stored in provider configuration; credentials are read server-side from Windows Credential Manager through keyring. Provider responses are validated and bounded before persistence. Only connection failures before a request is sent receive a bounded retry. Image generation and speech synthesis remain future adapters.
+Text research and content generation use narrow `SearchProvider` and `AIProvider` interfaces, with optional Tavily and OpenAI-compatible adapters. Provider selection and non-secret endpoints/model are stored in provider configuration; credentials are read server-side from Windows Credential Manager through keyring. Provider responses are validated and bounded before persistence. Only connection failures before a request is sent receive a bounded retry. Image, video, and speech generation use separate adapters, described under [Phase 8](#ai-generation).
 
 Never place provider secrets in source code, frontend bundles, project documents, databases, or logs. Secret access goes through Windows Credential Manager via keyring and remains server-side. Provider requests are optional; tests use deterministic adapters and do not call paid services.
 
@@ -55,7 +55,7 @@ Phase 5 evaluated **MapLibre GL JS** (`maplibre-gl` 6.19.0, BSD-3-Clause), **Lea
 
 ### Media rendering
 
-FFmpeg runs locally for composition, audio mixing, subtitles, and export, and FFprobe inspects inputs and checks results. The implemented pipeline is described under [Phase 6 video production](#phase-6-video-production) and [Phase 7 advanced editing](#phase-7-advanced-editing). Bearing and pitch, animated camera moves, and AI media generation are not implemented.
+FFmpeg runs locally for composition, audio mixing, subtitles, and export, and FFprobe inspects inputs and checks results. The implemented pipeline is described under [Phase 6 video production](#phase-6-video-production) and [Phase 7 advanced editing](#phase-7-advanced-editing). Animated maps are described under [Phase 8](#animated-maps). Pitch is stored but not drawn.
 
 ## Security and operations
 
@@ -131,6 +131,51 @@ libass output has premultiplied, squared transparency when drawn on an empty fra
 
 **Track locks** are enforced by the model functions in the editor. The backend stores the flag but cannot tell a forbidden edit from a permitted one, because a timeline is saved as a whole document.
 
+## Phase 8 production release
+
+Phase 8 adds to the earlier phases and replaces none of their services. Migration `0012_ai_cameras_templates` adds the tables `generation_jobs`, `generated_files`, `camera_presets`, and `timeline_templates`, and columns for map cameras, pinned pictures, and template defaults. Existing rows keep their meaning.
+
+### AI generation
+
+One adapter per provider declares each model's capabilities. The interface offers exactly those, and the backend enforces them. Jobs run on an asyncio loop in one thread, with their status in SQLite. A request is sent once; only free status requests are repeated. Results pass the same FFprobe checks as imports and stay outside the media library until the user imports them. Keys are kept by Windows Credential Manager, and no route returns one. See [AI provider integration](docs/ai-provider-integration.md).
+
+### Animated maps
+
+A map scene can have camera keyframes. `services/camera.py` and `features/geo/camera.ts` hold the same formulas, tied together by `packages/contracts/map-camera.json`. The renderer computes each frame from its own time and draws moving maps into a lossless file, which the existing pipeline then treats like any other clip. FFmpeg draws a map on one processor core, so up to four parts are drawn at once. See [Camera keyframes](docs/CAMERA-KEYFRAMES.md).
+
+### Templates
+
+A template is a validated JSON document with tracks, titles, maps, chapters, and defaults, and never refers to media. Built-in templates are Python code that produces the same document as a saved one. Using a template creates ordinary maps and an ordinary timeline in one transaction.
+
+### Packaging
+
+```text
+GeoChronicle\
+  geochronicle.exe            Tauri app
+  backend\                    PyInstaller folder: Python, API, migrations, borders
+  ffmpeg\                     ffmpeg.exe, ffprobe.exe, license
+  THIRD-PARTY-NOTICES.txt
+```
+
+`src-tauri/src/runtime.rs` decides where everything is:
+
+| | Release build | Debug build |
+| --- | --- | --- |
+| Backend | `backend\geochronicle-backend.exe` beside the app | `.venv` and `run.py` in the repository |
+| FFmpeg | `ffmpeg\` beside the app, never `PATH` | `PATH` or WinGet |
+| Data | `GEOCHRONICLE_DATA_DIR`, else `data\` if `portable.txt` exists, else `%LOCALAPPDATA%\GeoChronicle` | The same |
+
+- **One copy per data folder.** The app holds an exclusive lock file. A second copy brings the first one's window to the front and ends.
+- **Nothing outlives the app.** The backend and its FFmpeg processes belong to a Windows job object that ends them when the app ends for any reason.
+- **Startup errors have exit codes:** 21 for a damaged database, 22 for one from a newer version, and 23 if the service could not start. The app turns them into messages and offers a restore.
+- **Database changes are guarded.** Before a migration the backend checks the file and makes a verified backup. Damaged and newer databases are left untouched.
+
+The installer is Tauri's NSIS installer with a changed template (`src-tauri/windows/installer.nsi`). Tauri would install to `%LOCALAPPDATA%\GeoChronicle`, which is where projects are kept, so the default is `%LOCALAPPDATA%\Programs\GeoChronicle` and the data folder is refused. See [Building a release](docs/BUILDING-A-RELEASE.md).
+
+### Test isolation
+
+Under pytest, or with `GEOCHRONICLE_TEST_MODE=1`, `core/paths.py` raises an error for any database or media path inside the real application folder. Rust tests set the same variable for the backends they start.
+
 ## Phase 2 implementation (local development)
 
 The current development build implements the Tauri 2 + React shell and a local FastAPI health service. Rust owns the spawned Python `Child`, loopback port, and per-launch random token. The port is selected by binding `127.0.0.1:0` and reading the assigned port. Windows socket-handle transfer to Uvicorn is not used: the listener is released before Python binds, so a short allocation race remains. To contain it, startup retries up to four times when the exact launched child exits before authenticated readiness; startup never treats an unauthenticated listener as the backend. Retry exhaustion moves lifecycle state to Error with a non-sensitive message.
@@ -141,12 +186,10 @@ Backend stdout and stderr are appended to `%LOCALAPPDATA%/GeoChronicle/logs/back
 
 Normal Tauri exit sends authenticated `POST /api/v1/internal/shutdown`, waits up to five seconds for the exact child, then force-kills and waits/reaps only that `Child` if needed. Repeated shutdown is safe. A launch timeout is bounded to 20 seconds, with at most four launch attempts. Process-tree termination is intentionally not used. The lifecycle behavior and actual Python process integration are covered by Rust tests.
 
-Backend startup configures SQLite at `%LOCALAPPDATA%/GeoChronicle/geochronicle.db` by default and applies Alembic migrations. Tests use temporary SQLite files. Migration downgrade/upgrade is covered. The bundled/installed application does not yet package the Python runtime or backend sidecar; native release packaging remains a development executable only.
+Backend startup configures SQLite at `%LOCALAPPDATA%/GeoChronicle/geochronicle.db` by default and applies Alembic migrations. Tests use temporary SQLite files. Migration downgrade/upgrade is covered. Packaging is described under [Phase 8](#packaging).
 
 ## Phase 3 implementation: project management
 
 The backend owns project validation, persistence, filtering, sorting, and aggregate statistics. Alembic revision `0002_project_management` adds optional production settings (`target_duration_seconds`, `aspect_ratio`, `language`, `visual_style`), a topic index, and a valid-status constraint while retaining the integer project IDs from Phase 2. Project request/response schemas validate bounded text, language tags, aspect ratios, durations, and four lifecycle statuses. API routes require the existing per-launch authentication.
 
-Rust provides fixed-origin typed commands for create/list/get/update/delete/statistics. A tri-state patch type distinguishes an omitted field from an explicit null for nullable values. React accesses the service only through these commands. Dashboard statistics and recent projects are loaded from SQLite; Projects supports browse, search, status filtering, sorting, pagination, details, edits, and a delete confirmation. Templates remains a placeholder; Create Video and Media Library were added in Phase 6.
-
-The desktop release is still unbundled: `npm run tauri build -- --no-bundle` validates the Windows executable but does not package/install the Python runtime or backend. No AI, map, generated asset, audio/video, or rendering workflow is part of Phase 3.
+Rust provides fixed-origin typed commands for create/list/get/update/delete/statistics. A tri-state patch type distinguishes an omitted field from an explicit null for nullable values. React accesses the service only through these commands. Dashboard statistics and recent projects are loaded from SQLite; Projects supports browse, search, status filtering, sorting, pagination, details, edits, and a delete confirmation. Create Video and Media Library were added in Phase 6, and Templates in Phase 8.

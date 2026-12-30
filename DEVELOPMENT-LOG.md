@@ -348,7 +348,7 @@ Not repeated natively, but covered by automated tests: attaching a narration rec
 
 ### Roadmap
 
-Not started: AI image, video, and speech generation; animated map cameras; timeline templates; and packaging the backend with the app.
+AI image, video, and speech generation; animated map cameras; timeline templates; and packaging the backend with the app followed in [Phase 8](#phase-8--ai-generation-map-cameras-templates-and-release-2026-12-30).
 
 ## Phase 7 — Advanced Editing and Visual Effects (2026-12-29)
 
@@ -425,4 +425,46 @@ Not checked natively: dragging with a physical mouse, since input was sent by au
 
 ### Roadmap
 
-Not started: AI image, video, and speech generation; animated map cameras; timeline templates; and packaging the backend with the app.
+AI image, video, and speech generation; animated map cameras; timeline templates; and packaging the backend with the app followed in [Phase 8](#phase-8--ai-generation-map-cameras-templates-and-release-2026-12-30).
+
+## Phase 8 — AI Generation, Map Cameras, Templates, and Release (2026-12-30)
+
+**Status: PARTIAL.** Everything is built and tested, except that no AI provider was tried with a real account, because no keys were available. Built on `main` on top of `3364731`, without changing earlier commits. See the [Phase 8 report](docs/PHASE-8-REPORT.md), the [QA report](docs/QA-REPORT.md), and [ARCHITECTURE.md](ARCHITECTURE.md#phase-8-production-release).
+
+### Findings
+
+- Tauri installs to `%LOCALAPPDATA%\<product name>` by default, which is exactly where the projects are. The program now goes to `Programs\GeoChronicle`, and the data folder is refused.
+- Tauri's uninstaller leaves the last program folder in `HKCU\Software\GeoChronicle`, and the next installation uses it again. An installer test that leaves this behind sends the next one to its old folder.
+- Blocking HTTP calls inside async Tauri commands panic when their client is dropped. They now run in `block_in_place`.
+- Synchronous Tauri commands freeze the window while the backend works, so all commands are async.
+- OpenAI shut down its video API in September 2026, and its speech API ends in January 2027. Neither was built.
+- SQLite returns times without a zone. The AI Studio showed them five hours off until the API marked them as UTC.
+- Rust writes source paths into the program, and with them the builder's account name. The release script removes them.
+- FFmpeg draws ASS shapes on one thread. Drawing a moving map in up to four parts at once took 11.1 instead of 17.1 seconds for 180 frames at 1080p.
+
+### Changes
+
+- Migration `0012_ai_cameras_templates`: tables for generation jobs, generated files, templates, and camera presets; camera and picture columns on maps.
+- Backend: `services/generation/` with adapters for OpenAI, Google, Runway, and ElevenLabs; `credentials`, `camera`, `map_render`, `templates`, `builtin_templates`, and `backup`; `core/paths` as the only place that decides where data lives.
+- Desktop: `runtime.rs` finds the packaged programs, locks the data folder, and ties the backend to the app; `studio.rs` holds the new commands.
+- Interface: AI Studio, Templates, and Settings pages; the camera editor in the map workspace; one light and one dark theme for all pages; pages loaded when opened.
+- Release: `scripts/build-release.ps1`, the PyInstaller specification, the NSIS template, and `tests/release/`.
+- Tests: the backend suite cannot reach the real library, credentials, or the internet, and fails if the real database changes.
+
+### Automated checks
+
+- Backend: 241 passed (87 new), with the existing Starlette deprecation warning.
+- Frontend: 164 passed (39 new). Type check and production build passed.
+- Rust: 47 unit tests (10 new) and 3 lifecycle tests (1 new) passed; `cargo fmt -- --check` passed.
+- Packaged backend: 41 checks passed at 720p, and again at 1080p. Installer: 22 checks passed.
+- `npm audit`: 0 vulnerabilities. `serde_json` and `pytest` were updated because of published advisories.
+
+### Known limitations and technical debt
+
+Listed in the [Phase 8 report](docs/PHASE-8-REPORT.md#limitations).
+
+### Roadmap
+
+- Try each AI provider with a real account, starting with one inexpensive request.
+- Sign the installer.
+- Install on a clean Windows 10 and Windows 11 computer.

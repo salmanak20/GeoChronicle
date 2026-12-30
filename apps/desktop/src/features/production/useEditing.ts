@@ -1,15 +1,15 @@
 import { useState } from "react";
-import type { Clip, Effects, TextPreset, TimelineContent, Track } from "../../types/production";
+import type { Clip, Effects, TextPreset, TimelineContent, TimelineDefaults, Track } from "../../types/production";
 import type { Clock } from "./clock";
 import type { MenuItem } from "./ContextMenu";
 import { addChapter, addText, applyColorToAll, canSplit, closeGap, detachAudio, duplicateClip, editPoint, gapBefore, moveTrack, reorderClip, rippleRemove, splitClip } from "./editModel";
 import { clipEnd, contentDuration, findClip, removeClip, removeTrack, trimEnd, trimStart, updateClip, updateTrack, type AssetMap } from "./timelineModel";
 
-type Options = { content: TimelineContent | null; assets: AssetMap; clock: Clock; selected: string | null; commit: (content: TimelineContent, merge?: boolean) => void; select: (uid: string | null) => void };
+type Options = { content: TimelineContent | null; assets: AssetMap; defaults: TimelineDefaults | null; clock: Clock; selected: string | null; commit: (content: TimelineContent, merge?: boolean) => void; select: (uid: string | null) => void };
 export type Editing = ReturnType<typeof useEditing>;
 
 /** Every clip and track command, shared by the toolbar, the menus, and the keyboard. */
-export function useEditing({ content, assets, clock, selected, commit, select }: Options) {
+export function useEditing({ content, assets, defaults, clock, selected, commit, select }: Options) {
   const [copied, setCopied] = useState<Effects | null>(null);
   const found = content && findClip(content, selected), locked = !found || found.track.locked;
   /** Apply an edit that produces a clip, and select it. */
@@ -28,7 +28,7 @@ export function useEditing({ content, assets, clock, selected, commit, select }:
   const chapter = (at = clock.time()) => { if (content) commit(addChapter(content, at).content); };
   const title = (preset: TextPreset, at = clock.time(), text?: string) => {
     if (!content) return;
-    const result = addText(content, preset, at, text), added = findClip(result.content, result.uid)?.clip;
+    const result = addText(content, preset, at, text, defaults?.text_styles[preset] ? { text_style: defaults.text_styles[preset] } : {}), added = findClip(result.content, result.uid)?.clip;
     pick(result);
     // Titles fade in, so at their first frame there would be nothing to see.
     if (added && !clock.playing()) { clock.setDuration(contentDuration(result.content)); clock.seek(added.start_ms + added.fade_in_ms); }

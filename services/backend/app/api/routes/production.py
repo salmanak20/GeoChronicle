@@ -1,7 +1,7 @@
 """Video production API. Every route is scoped to one project."""
 from collections.abc import Callable
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute
@@ -11,11 +11,10 @@ from sqlalchemy.orm import Session
 from app.api.routes.health import authorize
 from app.db.session import get_session
 from app.models import GeoScene, MediaAsset, ProductionTimeline, Project, RenderJob, ScriptDocument, Storyboard, StoryboardScene, TimelineClip, TimelineTrack
-from app.schemas.production import AssetImport, ExportSettings, RenderRequest, SubtitleStyle, TimelineCreate, TimelineSave
-from app.services import fonts, graphics, media, render, timeline as timelines
+from app.schemas.production import MAX_TIMELINE_MS, AssetImport, ExportSettings, RenderRequest, SubtitleStyle, TimelineCreate, TimelineSave
+from app.services import fonts, graphics, map_render, media, render, timeline as timelines
 from app.services.media import MediaError
 
-MAX_ASSETS = 1000
 MAX_TIMELINES = 20
 CONTENT_TYPES = {
     "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/mp4", "webm": "video/webm",
@@ -78,20 +77,23 @@ def sources(project: Project = Depends(require_project), db: Session = Depends(g
 
 
 @router.get("/stills/{kind}/{scene_id}")
-def still(kind: str, scene_id: int, project: Project = Depends(require_project), db: Session = Depends(get_session)) -> FileResponse:
-    """The same drawing the renderer uses for a map or storyboard scene."""
+def still(kind: str, scene_id: int, time_ms: int = Query(default=0, ge=0, le=MAX_TIMELINE_MS), project: Project = Depends(require_project), db: Session = Depends(get_session)) -> FileResponse:
+    """The same drawing the renderer uses for a map or storyboard scene. `time_ms` selects a moment of a camera move."""
     width, height = render.output_size(project.aspect_ratio, 540)
     if kind == "geo":
-        drawing = graphics.map_ass(_owned(GeoScene, scene_id, project.id, "geographic scene", db), width, height)
+        geo, scene = _owned(GeoScene, scene_id, project.id, "geographic scene", db), None
     elif kind == "storyboard":
         scene = db.scalar(select(StoryboardScene).join(Storyboard).join(ScriptDocument).where(ScriptDocument.project_id == project.id, StoryboardScene.id == scene_id))
         if scene is None:
             raise MediaError("storyboard_scene_not_found", "This storyboard scene was not found in the project", 404)
         geo = db.scalar(select(GeoScene).where(GeoScene.project_id == project.id, GeoScene.storyboard_scene_id == scene_id).order_by(GeoScene.id).limit(1))
-        drawing = graphics.map_ass(geo, width, height) if geo else graphics.card_ass(scene, width, height)
     else:
         raise MediaError("still_not_found", "Unknown picture type", 404)
-    return FileResponse(graphics.render_still(drawing, width, height), media_type="image/png", headers=NO_STORE)
+    if geo:
+        path = map_render.still(map_render.shot(geo, timelines.map_pictures(project.id, [geo], db)), width, height, time_ms)
+    else:
+        path = graphics.render_still(graphics.card_ass(scene, width, height), width, height)
+    return FileResponse(path, media_type="image/png", headers=NO_STORE)
 
 
 # ── Assets ────────────────────────────────────────────────────────────────────
@@ -104,22 +106,7 @@ def list_assets(project: Project = Depends(require_project), db: Session = Depen
 
 @router.post("/assets", status_code=201)
 def import_asset(payload: AssetImport, project: Project = Depends(require_project), db: Session = Depends(get_session)) -> dict:
-    project_id = project.id
-    if (db.scalar(select(func.count(MediaAsset.id)).where(MediaAsset.project_id == project_id)) or 0) >= MAX_ASSETS:
-        raise MediaError("too_many_assets", f"A project can hold at most {MAX_ASSETS} media files")
-    db.rollback()  # Copying can take minutes; do not hold a read transaction open meanwhile.
-    asset = media.import_file(project_id, payload.path)
-    try:
-        if db.get(Project, project_id) is None:
-            raise MediaError("project_not_found", "The project was deleted during the import", 404)
-        db.add(asset)
-        db.commit()
-    except Exception:
-        db.rollback()
-        media.remove_asset_files(asset)
-        raise
-    db.refresh(asset)
-    return timelines.asset_out(asset)
+    return timelines.asset_out(media.add_to_project(project.id, payload.path, db))
 
 
 @router.delete("/assets/{asset_id}", status_code=204)
@@ -131,6 +118,11 @@ def delete_asset(asset_id: int, force: bool = False, project: Project = Depends(
     used = db.scalar(select(func.count()).select_from(TimelineClip).where(TimelineClip.asset_id == asset.id)) or 0
     if used and not force:
         raise MediaError("asset_in_use", f"“{asset.name}” is used by {used} timeline {'clip' if used == 1 else 'clips'}", 409)
+    maps = [scene for scene in db.scalars(select(GeoScene).where(GeoScene.project_id == project.id)).all() if any(row["asset_id"] == asset.id for row in scene.overlays or [])]
+    if maps and not force:
+        raise MediaError("asset_in_use", f"“{asset.name}” is used on the map “{maps[0].name}”", 409)
+    for scene in maps:
+        scene.overlays = [row for row in scene.overlays if row["asset_id"] != asset.id]
     db.delete(asset)
     db.commit()
     media.remove_asset_files(asset)

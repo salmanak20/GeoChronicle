@@ -30,12 +30,14 @@ export type SubtitleStyle = { font_size: number; color: string; background: "non
 export type ExportSettings = { resolution: "720p" | "1080p"; fps: 24 | 25 | 30; quality: "draft" | "standard" | "high" };
 export type TimelineContent = { name: string; subtitle_style: SubtitleStyle; export_settings: ExportSettings; tracks: Track[]; chapters: Chapter[] };
 export type Issue = { severity: "error" | "warning"; code: string; message: string; clip_uid: string | null };
-export type Timeline = TimelineContent & { id: number; project_id: number; revision: number; duration_ms: number; issues: Issue[]; updated_at: string };
+/** What a template sets for clips added later. */
+export type TimelineDefaults = { text_styles: Partial<Record<TextPreset, TextStyle>>; transition: "none" | "crossfade" | "dissolve"; transition_ms: number; picture_ms: number; look: Effects };
+export type Timeline = TimelineContent & { defaults?: TimelineDefaults | null; id: number; project_id: number; revision: number; duration_ms: number; issues: Issue[]; updated_at: string };
 export type TimelineSummary = { id: number; name: string; updated_at: string };
 
 export type SourceScene = { id: number; scene_number: number; title: string; description: string; duration_seconds: number; geo_scenes: { id: number; name: string }[]; narration: { id: number; text: string; estimated_duration_seconds: number }[] };
 export type SourceStoryboard = { id: number; title: string; scenes: SourceScene[] };
-export type SourceMap = { id: number; name: string; storyboard_scene_id: number | null; markers: number; routes: number; regions: number; places: string[] };
+export type SourceMap = { id: number; name: string; storyboard_scene_id: number | null; markers: number; routes: number; regions: number; places: string[]; camera_ms?: number };
 export type ProductionSources = { storyboards: SourceStoryboard[]; geo_scenes: SourceMap[] };
 
 export type FontFamily = { name: string; line_height: number };

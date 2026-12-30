@@ -23,6 +23,9 @@ export function findClip(content: TimelineContent, uid: string | null) {
   return null;
 }
 
+/** Clips that show a certain part of their source: media, and maps with a moving camera. */
+const hasSource = (clip: Clip) => clip.kind === "asset" || clip.kind === "narration" || clip.kind === "geo_scene";
+
 /** How much media a clip can show. Pictures, maps, and cards can be held for any length. */
 export function mediaLimit(clip: Clip, assets: AssetMap): number {
   if (clip.kind !== "asset" && clip.kind !== "narration") return Infinity;
@@ -87,7 +90,7 @@ export function trimStart(content: TimelineContent, uid: string, wantedStart: nu
   const { clip, previous, track } = found, playable = mediaLimit(clip, assets) !== Infinity;
   const lowest = Math.max(previous ? clipEnd(previous) : 0, playable ? clip.start_ms - clip.source_in_ms : 0);
   const start = Math.round(Math.min(Math.max(wantedStart, lowest), clipEnd(clip) - MIN_CLIP_MS)), delta = start - clip.start_ms;
-  const next = fitTransitions({ ...clip, start_ms: start, duration_ms: clip.duration_ms - delta, source_in_ms: playable ? clip.source_in_ms + delta : clip.source_in_ms });
+  const next = fitTransitions({ ...clip, start_ms: start, duration_ms: clip.duration_ms - delta, source_in_ms: playable || hasSource(clip) ? Math.max(0, clip.source_in_ms + delta) : clip.source_in_ms });
   return mapTrack(content, track.uid, row => ({ ...row, clips: row.clips.map(item => item.uid === uid ? next : item) }));
 }
 
@@ -157,7 +160,7 @@ export function sceneClip(scene: SourceScene): Clip {
 }
 
 export function mapClip(map: SourceMap): Clip {
-  return makeClip({ kind: "geo_scene", geo_scene_id: map.id, label: map.name, start_ms: 0, duration_ms: STILL_MS });
+  return makeClip({ kind: "geo_scene", geo_scene_id: map.id, label: map.name, start_ms: 0, duration_ms: map.camera_ms || STILL_MS });
 }
 
 /** Scenes in storyboard order. Their narration, if wanted, starts with the scene it belongs to. */
@@ -177,6 +180,19 @@ export function insertScenes(content: TimelineContent, scenes: SourceScene[], op
 
 export function narrationClip(scene: SourceScene, segment: SourceScene["narration"][number]): Clip {
   return makeClip({ kind: "narration", narration_segment_id: segment.id, label: `Narration · ${scene.title}`.slice(0, 300), text: segment.text, start_ms: 0, duration_ms: Math.max(1000, Math.round(segment.estimated_duration_seconds * 1000)) });
+}
+
+/** Give a recording to its narration clip, or put it at the end of the narration track. */
+export function placeNarration(content: TimelineContent, asset: MediaAsset, segmentId: number | null, label: string): TimelineContent {
+  const length = Math.max(MIN_CLIP_MS, asset.duration_ms ?? STILL_MS);
+  for (const track of content.tracks) {
+    const index = segmentId === null || track.locked ? -1 : track.clips.findIndex(clip => clip.narration_segment_id === segmentId);
+    if (index < 0) continue;
+    const room = (track.clips[index + 1]?.start_ms ?? MAX_TIMELINE_MS) - track.clips[index].start_ms;
+    return updateClip(content, track.clips[index].uid, { asset_id: asset.id, source_in_ms: 0, duration_ms: Math.min(length, room) });
+  }
+  const [next, uid] = trackFor(content, "audio", null, "narration");
+  return insertClips(next, uid, [{ ...assetClip(asset), label: label.slice(0, 300) }], trackEnd(next.tracks.find(track => track.uid === uid)!));
 }
 
 /** Put imported cues on their own timing, skipping any that collide with existing subtitles. */

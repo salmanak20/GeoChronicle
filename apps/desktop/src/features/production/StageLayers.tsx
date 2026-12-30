@@ -1,6 +1,10 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import type { Scene } from "../../types/geo";
 import type { Clip } from "../../types/production";
+import { geoApi } from "../geo/geoApi";
+import { MapCanvas } from "../geo/MapCanvas";
 import { colorMatrix, placementAt, placementCss, svgMatrix } from "./effects";
+import { mediaUrl } from "./productionApi";
 import { historyLayout, textCss, textLines } from "./titles";
 
 const filterId = (clip: Clip) => `grade-${clip.uid}`;
@@ -20,4 +24,15 @@ export function TitleText({ clip, lineHeight, style }: { clip: Clip; lineHeight:
     <div className="title-block" style={css.block} dir="auto">{css.box && <i style={css.box} />}<span>{first}</span>{rest && <span style={css.detail}>{rest}</span>}</div>
     {history && <div className="history-bar" style={history.bar}><i style={history.marker} />{history.labels.map(label => <span key={label.text} style={{ ...history.letters, ...label.style }}>{label.text}</span>)}</div>}
   </div>;
+}
+
+/** A map whose camera moves, drawn for the moment being shown. The still picture stands in until the scene has loaded. */
+export function LiveMap({ projectId, sceneId, version, ms, label, className, style, onProblem }: { projectId: number; sceneId: number; version: number; ms: number; label: string; className: string; style?: CSSProperties; onProblem: () => void }) {
+  const [scene, setScene] = useState<Scene | null>(null);
+  useEffect(() => {
+    let wanted = true;
+    geoApi.scene(projectId, sceneId).then(row => { if (wanted) setScene(row ?? null); }).catch(onProblem);
+    return () => { wanted = false; };
+  }, [projectId, sceneId, version]);
+  return scene ? <MapCanvas scene={scene} ms={ms} projectId={projectId} className={className} style={style} label={label} /> : <img src={mediaUrl(projectId, "geo", sceneId, version)} alt={label} className={className} style={style} onError={onProblem} />;
 }

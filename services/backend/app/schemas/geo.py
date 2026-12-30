@@ -1,8 +1,9 @@
 """Pydantic schemas for Phase 5 geographic visualization."""
 from __future__ import annotations
 
-from typing import Any
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.services.geo import (
     MAX_POINTS_PER_ROUTE,
@@ -351,6 +352,73 @@ class GeoLayerReorder(BaseModel):
 
 # ── Scenes ────────────────────────────────────────────────────────────────────
 
+MAX_KEYFRAMES = 50
+MAX_CAMERA_MS = 10 * 60 * 1000
+MIN_KEYFRAME_GAP_MS = 100
+MAX_PICTURES = 8
+
+
+class CameraKeyframe(BaseModel):
+    """Where the camera is at one moment. `easing` and `path` describe how it arrives there."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    time_ms: int = Field(ge=0, le=MAX_CAMERA_MS)
+    lat: float = Field(ge=-85, le=85)
+    lon: float = Field(ge=-180, le=180)
+    zoom: float = Field(ge=0, le=18)
+    bearing: float = Field(default=0.0, ge=-360, le=360)
+    easing: Literal["linear", "smooth", "ease_in", "ease_out"] = "smooth"
+    path: Literal["direct", "fly"] = "direct"
+
+
+class Camera(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    keyframes: list[CameraKeyframe] = Field(min_length=1, max_length=MAX_KEYFRAMES)
+
+    @model_validator(mode="after")
+    def check_order(self):
+        times = [frame.time_ms for frame in self.keyframes]
+        if times[0] != 0:
+            raise ValueError("The first camera keyframe must be at the start")
+        if any(later - earlier < MIN_KEYFRAME_GAP_MS for earlier, later in zip(times, times[1:])):
+            raise ValueError("Camera keyframes must be in order and at least 0.1 seconds apart")
+        return self
+
+
+class MapPicture(BaseModel):
+    """A picture from the project's media, standing above a place on the map."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    uid: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{8,40}$")]
+    asset_id: int = Field(gt=0)
+    lat: float = Field(ge=-85, le=85)
+    lon: float = Field(ge=-180, le=180)
+    width: float = Field(default=22, ge=5, le=80)
+    opacity: float = Field(default=1.0, ge=0, le=1)
+    visible: bool = True
+
+
+class PresetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preset: str = Field(min_length=1, max_length=40)
+    duration_ms: int = Field(ge=2000, le=MAX_CAMERA_MS)
+    country: str | None = Field(default=None, max_length=120)
+    region_id: int | None = Field(default=None, gt=0)
+    route_id: int | None = Field(default=None, gt=0)
+    marker_id: int | None = Field(default=None, gt=0)
+
+
+class SavedPresetCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    camera: Camera
+
+
+class SavedPresetApply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recentre: bool = False
+
+
 class GeoSceneCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=MAX_NAME_LEN)
@@ -362,6 +430,8 @@ class GeoSceneCreate(BaseModel):
     pitch: float = Field(default=0.0, ge=0, le=85)
     aspect_ratio: str = "16:9"
     storyboard_scene_id: int | None = None
+    camera: Camera | None = None
+    overlays: list[MapPicture] | None = Field(default=None, max_length=MAX_PICTURES)
 
     @field_validator("center_lat")
     @classmethod
@@ -390,6 +460,8 @@ class GeoSceneUpdate(BaseModel):
     pitch: float | None = Field(default=None, ge=0, le=85)
     aspect_ratio: str | None = None
     storyboard_scene_id: int | None = None
+    camera: Camera | None = None
+    overlays: list[MapPicture] | None = Field(default=None, max_length=MAX_PICTURES)
 
     @field_validator("center_lat")
     @classmethod

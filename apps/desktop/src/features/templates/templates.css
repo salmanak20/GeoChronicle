@@ -1,0 +1,34 @@
+.template-group h2 { margin: 28px 0 12px; font: 600 14px var(--display); }
+.template-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.template-card { display: grid; align-content: start; gap: 8px; padding: 18px; text-align: left; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.template-card:hover { border-color: var(--accent-line); }
+.template-card strong { font: 600 15px var(--display); }
+.template-card p { margin: 0; color: var(--muted); line-height: 1.55; }
+.template-card small { margin-top: 4px; color: var(--muted); }
+.template-category { color: var(--accent-text); font-size: 11px; letter-spacing: 0.5px; }
+.template-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 22px 0; }
+.template-outline { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 18px; }
+.outline-timeline { padding: 34px 16px 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.outline-chapters { position: relative; height: 0; margin-left: 116px; }
+.outline-chapters span { position: absolute; top: -22px; max-width: 24%; overflow: hidden; border-left: 1px solid var(--accent); padding-left: 5px; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.outline-track { display: grid; grid-template-columns: 106px minmax(0, 1fr); gap: 10px; align-items: center; height: 30px; }
+.outline-track small { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.outline-track > div { position: relative; height: 22px; border-radius: 4px; background: var(--panel2); }
+.outline-track i { position: absolute; top: 3px; bottom: 3px; border-radius: 3px; box-shadow: inset -1px 0 var(--panel2); }
+.outline-track em { position: absolute; left: 8px; color: var(--muted); font-size: 11px; font-style: normal; line-height: 22px; }
+.outline-title { display: grid; place-content: center; justify-items: center; gap: 10px; min-height: 130px; padding: 14px; border-radius: 9px; background: #1c2726; font-size: 20px; text-align: center; }
+.outline-title span { padding: 2px 9px; font-size: 11px; }
+.template-outline dl { display: grid; gap: 9px; margin: 16px 0 0; }
+.template-outline dt { color: var(--muted); font-size: 11px; }
+.template-outline dd { margin: 2px 0 0; }
+.template-outline dd::first-letter { text-transform: uppercase; }
+.template-outline > .field-hint { grid-column: 1 / -1; }
+.template-names { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin: 14px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 7px; }
+.template-names input { height: 34px; min-width: 0; padding: 0 9px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--field); color: var(--text); font: inherit; }
+@media (max-width: 1050px) { .template-outline { grid-template-columns: 1fr; } }
+.template-dialog { width: min(480px, 100%); max-height: 84vh; overflow: auto; }
+.template-choices { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.template-choices button { display: grid; gap: 4px; width: 100%; padding: 10px 12px; text-align: left; border: 1px solid var(--line); border-radius: 7px; background: var(--panel2); }
+.template-choices button:hover { border-color: var(--accent-line); }
+.template-choices small { color: var(--muted); }
+.template-form { display: grid; gap: 12px; }

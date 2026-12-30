@@ -12,8 +12,11 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
 from app.core.config import settings
-from app.models import MediaAsset
+from app.models import MediaAsset, Project
 
 logger = logging.getLogger("geochronicle.media")
 
@@ -30,6 +33,7 @@ SAFE_INPUT = [
     "-protocol_whitelist", "file",
     "-format_whitelist", "mov,mp4,matroska,webm,avi,asf,mpeg,mpegts,mp3,wav,aac,flac,ogg,png_pipe,jpeg_pipe,webp_pipe",
 ]
+MAX_ASSETS = 1000  # Per project.
 MAX_ASSET_BYTES = 20 * 1024**3
 MAX_SUBTITLE_BYTES = 5 * 1024**2
 MAX_IMAGE_PIXELS = 100_000_000
@@ -48,6 +52,11 @@ class MediaError(Exception):
 
 # ── FFmpeg ────────────────────────────────────────────────────────────────────
 
+def _reinstall(problem: str, otherwise: str) -> str:
+    """The packaged app brings its own FFmpeg, so there the remedy is to install the app again."""
+    return f"{problem} Install GeoChronicle again; your projects are kept." if settings.ffmpeg_dir else f"{problem} {otherwise}"
+
+
 def find_tool(name: str) -> str:
     if settings.ffmpeg_dir:
         found = shutil.which(name, path=settings.ffmpeg_dir)
@@ -57,7 +66,7 @@ def find_tool(name: str) -> str:
             # WinGet adds this folder to PATH only for programs started afterwards.
             found = shutil.which(name, path=str(Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet" / "Links"))
     if not found:
-        raise MediaError("ffmpeg_missing", "FFmpeg was not found. Install FFmpeg (including ffprobe), then restart GeoChronicle.", 503)
+        raise MediaError("ffmpeg_missing", _reinstall("FFmpeg was not found.", "Install FFmpeg (including ffprobe), then restart GeoChronicle."), 503)
     return found
 
 
@@ -67,7 +76,7 @@ def run_tool(name: str, args: list[str], *, timeout: float = 60, cwd: Path | Non
     except subprocess.TimeoutExpired as exc:
         raise MediaError("media_timeout", "FFmpeg took too long to read this media") from exc
     except OSError as exc:
-        raise MediaError("ffmpeg_unusable", "FFmpeg could not be started. Check its installation.", 503) from exc
+        raise MediaError("ffmpeg_unusable", _reinstall("FFmpeg could not be started.", "Check its installation."), 503) from exc
 
 
 def engine_status() -> dict:
@@ -79,7 +88,7 @@ def engine_status() -> dict:
     except MediaError as exc:
         return {"available": False, "version": None, "missing": [], "message": exc.message}
     if version.returncode or probe.returncode:
-        return {"available": False, "version": None, "missing": [], "message": "FFmpeg is installed but could not run."}
+        return {"available": False, "version": None, "missing": [], "message": _reinstall("FFmpeg is present but does not work.", "Check its installation.")}
     match = re.search(r"ffmpeg version (\S+)", version.stdout.decode("utf-8", "replace"))
     missing = [label for label, text, pattern in (
         ("H.264 encoder (libx264)", encoders, r"\slibx264\s"),
@@ -248,7 +257,7 @@ def describe(path: Path, kind: str) -> dict:
     return info
 
 
-def _make_thumbnail(source: Path, target: Path, info: dict) -> None:
+def make_thumbnail(source: Path, target: Path, info: dict) -> None:
     """Decode one frame (or draw the waveform). Doubles as proof that the file really decodes."""
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f"{target.stem}.partial.jpg")
@@ -294,7 +303,7 @@ def import_file(project_id: int, source_path: str) -> MediaAsset:
             info = {"kind": kind, "duration_ms": cues[-1]["end_ms"], "width": None, "height": None, "has_audio": False, "details": {"cues": len(cues)}}
         else:
             info = describe(partial, kind)
-            _make_thumbnail(partial, thumbnail, info)
+            make_thumbnail(partial, thumbnail, info)
         size = partial.stat().st_size
         partial.replace(final)
     except OSError as exc:
@@ -306,6 +315,27 @@ def import_file(project_id: int, source_path: str) -> MediaAsset:
     finally:
         partial.unlink(missing_ok=True)
     return MediaAsset(project_id=project_id, name=source.name[:255], storage_name=final.name, size_bytes=size, **info)
+
+
+def add_to_project(project_id: int, source_path: str, db: Session, *, name: str | None = None, details: dict | None = None) -> MediaAsset:
+    """Import a file and save it as project media."""
+    if (db.scalar(select(func.count(MediaAsset.id)).where(MediaAsset.project_id == project_id)) or 0) >= MAX_ASSETS:
+        raise MediaError("too_many_assets", f"A project can hold at most {MAX_ASSETS} media files")
+    db.rollback()  # Copying can take minutes; do not hold a read transaction open meanwhile.
+    asset = import_file(project_id, source_path)
+    asset.name = (name or asset.name)[:255]
+    asset.details = {**asset.details, **(details or {})}
+    try:
+        if db.get(Project, project_id) is None:
+            raise MediaError("project_not_found", "The project was deleted during the import", 404)
+        db.add(asset)
+        db.commit()
+    except Exception:
+        db.rollback()
+        remove_asset_files(asset)
+        raise
+    db.refresh(asset)
+    return asset
 
 
 # ── SubRip subtitles ──────────────────────────────────────────────────────────

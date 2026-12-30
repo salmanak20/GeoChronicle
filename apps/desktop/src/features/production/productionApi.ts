@@ -24,7 +24,7 @@ export const productionApi = {
 };
 
 /** Files are served by the desktop shell, which checks the project and hides the real location. */
-export function mediaUrl(projectId: number, kind: "asset" | "thumbnail" | "geo" | "storyboard" | "render", id: number, version: string | number = 0): string {
+export function mediaUrl(projectId: number, kind: "asset" | "thumbnail" | "geo" | "storyboard" | "render" | "generated" | "generated-thumbnail", id: number, version: string | number = 0): string {
   return `http://gcmedia.localhost/${projectId}/${kind}/${id}?v=${encodeURIComponent(version)}`;
 }
 

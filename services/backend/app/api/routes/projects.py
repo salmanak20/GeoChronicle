@@ -11,6 +11,7 @@ from app.api.routes.health import authorize
 from app.db.session import get_session
 from app.models import Project
 from app.services import media, render
+from app.services.generation import jobs
 from app.schemas.project import (
     ProjectCreate,
     ProjectListResponse,
@@ -144,6 +145,8 @@ def delete_project(project_id: int, db: Session = Depends(get_session)) -> Respo
         raise _not_found(project_id)
     for job in render.active_jobs(project_id, db):
         render.manager.cancel(job.id)
+    for job in jobs.active_jobs(project_id, db):
+        jobs.manager.cancel(job.id)
     db.expire_all()
     db.delete(project)
     _commit(db)

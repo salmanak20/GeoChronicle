@@ -1,0 +1,26 @@
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "publisher": "GeoChronicle",
+    "copyright": "GeoChronicle",
+    "category": "Video",
+    "shortDescription": "Documentary videos about history and geography",
+    "resources": {
+      "../../../build/bundle/backend/": "backend/",
+      "../../../build/bundle/ffmpeg/": "ffmpeg/",
+      "../../../build/bundle/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
+    },
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": { "type": "embedBootstrapper" },
+      "nsis": {
+        "template": "windows/installer.nsi",
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "startMenuFolder": "GeoChronicle",
+        "compression": "lzma"
+      }
+    }
+  }
+}

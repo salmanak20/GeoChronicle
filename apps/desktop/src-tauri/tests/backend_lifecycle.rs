@@ -39,6 +39,7 @@ fn actual_python_backend_authenticates_shuts_down_and_is_reaped() {
     let mut child = Command::new(&python)
         .arg("run.py")
         .current_dir(&backend)
+        .env("GEOCHRONICLE_TEST_MODE", "1") // Refuses the real data folder.
         .env("GEOCHRONICLE_AUTH_TOKEN", &token)
         .env("GEOCHRONICLE_PORT", port.to_string())
         .env(
@@ -126,6 +127,7 @@ fn actual_python_backend_authenticates_shuts_down_and_is_reaped() {
     let mut restarted = Command::new(&python)
         .arg("run.py")
         .current_dir(&backend)
+        .env("GEOCHRONICLE_TEST_MODE", "1")
         .env("GEOCHRONICLE_AUTH_TOKEN", &second_token)
         .env("GEOCHRONICLE_PORT", second_port.to_string())
         .env(
@@ -208,6 +210,7 @@ fn occupied_local_port_is_not_mistaken_for_the_backend() {
     let mut child = Command::new(&python)
         .arg("run.py")
         .current_dir(&backend)
+        .env("GEOCHRONICLE_TEST_MODE", "1") // Refuses the real data folder.
         .env("GEOCHRONICLE_AUTH_TOKEN", &token)
         .env("GEOCHRONICLE_PORT", port.to_string())
         .env(
@@ -243,4 +246,50 @@ fn occupied_local_port_is_not_mistaken_for_the_backend() {
     assert!(response.is_err() || !response.unwrap().status().is_success());
     drop(reservation);
     let _ = std::fs::remove_file(db);
+}
+
+fn exit_code_with(prepare: &str, name: &str) -> Option<i32> {
+    let backend =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../services/backend");
+    let python = backend.join(".venv/Scripts/python.exe");
+    let folder = std::env::temp_dir().join(format!("gc-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = folder.join("geochronicle.db");
+    let prepared = Command::new(&python)
+        .args(["-c", prepare])
+        .arg(&db)
+        .status()
+        .unwrap();
+    assert!(prepared.success());
+    let before = std::fs::read(&db).unwrap();
+    let mut child = Command::new(&python)
+        .arg("run.py")
+        .current_dir(&backend)
+        .env("GEOCHRONICLE_TEST_MODE", "1")
+        .env("GEOCHRONICLE_AUTH_TOKEN", "exit-code")
+        .env("GEOCHRONICLE_PORT", "0")
+        .env("GEOCHRONICLE_DATA_DIR", &folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let exited = wait_for_exit(&mut child, Duration::from_secs(20));
+    let _ = child.kill();
+    let code = child.wait().unwrap().code();
+    assert_eq!(
+        std::fs::read(&db).unwrap(),
+        before,
+        "an unusable database must not be changed"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+    exited.then_some(code).flatten()
+}
+
+#[test]
+fn a_damaged_or_newer_database_is_reported_and_left_alone() {
+    let damaged = "import sys; open(sys.argv[1], 'wb').write(b'not a database ' * 400)";
+    assert_eq!(exit_code_with(damaged, "damaged"), Some(21));
+    let newer = "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute('CREATE TABLE alembic_version (version_num TEXT)'); db.execute(\"INSERT INTO alembic_version VALUES ('9999_future')\"); db.commit()";
+    assert_eq!(exit_code_with(newer, "newer"), Some(22));
 }

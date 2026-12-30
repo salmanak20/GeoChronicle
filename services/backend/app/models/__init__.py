@@ -348,6 +348,9 @@ class GeoScene(Base):
     pitch: Mapped[float] = mapped_column(Float(), nullable=False, default=0.0)
     aspect_ratio: Mapped[str] = mapped_column(String(8), nullable=False, default="16:9")
     schema_version: Mapped[str] = mapped_column(String(12), nullable=False, default="1.0")
+    # Keyframes of an animated camera, and pictures laid over the map. Null means a still map without pictures.
+    camera: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    overlays: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     project: Mapped["Project"] = relationship("Project", back_populates="geo_scenes")
@@ -378,3 +381,4 @@ class ProviderConfiguration(Base):
 
 
 from app.models.production import MediaAsset, ProductionTimeline, RenderJob, TimelineClip, TimelineTrack  # noqa: E402,F401
+from app.models.generation import CameraPreset, GeneratedFile, GenerationJob, TimelineTemplate  # noqa: E402,F401

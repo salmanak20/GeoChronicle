@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Issue, Timeline, TimelineContent } from "../../types/production";
+import type { Issue, Timeline, TimelineContent, TimelineDefaults } from "../../types/production";
 import { errorText, productionApi } from "./productionApi";
 
 const AUTOSAVE_MS = 700, HISTORY = 100;
@@ -9,7 +9,7 @@ const contentOf = (row: Timeline): TimelineContent => ({ name: row.name, subtitl
 
 /** One open timeline: edits, undo history, and saving. Saves run one at a time and never drop later edits. */
 export function useTimeline(projectId: number) {
-  const [id, setId] = useState<number | null>(null), [content, setContent] = useState<TimelineContent | null>(null), [issues, setIssues] = useState<Issue[]>([]);
+  const [id, setId] = useState<number | null>(null), [content, setContent] = useState<TimelineContent | null>(null), [issues, setIssues] = useState<Issue[]>([]), [defaults, setDefaults] = useState<TimelineDefaults | null>(null);
   const [state, setState] = useState<SaveState>("saved"), [error, setError] = useState(""), [history, setHistory] = useState({ past: 0, future: 0 });
   const live = useRef<{ id: number; revision: number; content: TimelineContent; saved: TimelineContent } | null>(null);
   const past = useRef<TimelineContent[]>([]), future = useRef<TimelineContent[]>([]), merging = useRef(0), running = useRef<Promise<boolean> | null>(null);
@@ -18,7 +18,7 @@ export function useTimeline(projectId: number) {
     const next = row && contentOf(row);
     live.current = row && next ? { id: row.id, revision: row.revision, content: next, saved: next } : null;
     past.current = []; future.current = [];
-    setId(row?.id ?? null); setContent(next); setIssues(row?.issues ?? []); setState("saved"); setError(""); setHistory({ past: 0, future: 0 });
+    setId(row?.id ?? null); setContent(next); setIssues(row?.issues ?? []); setDefaults(row?.defaults ?? null); setState("saved"); setError(""); setHistory({ past: 0, future: 0 });
   }, []);
 
   /** Resolves to true once everything on screen is stored. */
@@ -61,5 +61,5 @@ export function useTimeline(projectId: number) {
   // Leaving the workspace stores whatever has not been saved yet.
   useEffect(() => () => { void save(); }, [save]);
 
-  return { id, content, issues, state, error, open, save, commit, undo, redo, canUndo: history.past > 0, canRedo: history.future > 0 };
+  return { id, content, issues, defaults, state, error, open, save, commit, undo, redo, canUndo: history.past > 0, canRedo: history.future > 0 };
 }

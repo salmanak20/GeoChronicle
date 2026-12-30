@@ -4,7 +4,7 @@ import { usePlaying, useTime, type Clock } from "./clock";
 import { stepFrame } from "./editModel";
 import { duckLevel, speechSpans, type Span } from "./effects";
 import { formatTime, mediaUrl } from "./productionApi";
-import { EffectLayer, TitleText } from "./StageLayers";
+import { EffectLayer, LiveMap, TitleText } from "./StageLayers";
 import { DEFAULT_LINE_HEIGHT } from "./titles";
 import { clipEnd, contentDuration, fadeLevel, mediaLimit, visibleAt, type AssetMap } from "./timelineModel";
 
@@ -51,7 +51,7 @@ export function subtitleCss(style: SubtitleStyle): CSSProperties {
   };
 }
 
-export function PreviewStage({ clock, content, assets, projectId, aspectRatio, version, fonts }: { clock: Clock; content: TimelineContent; assets: AssetMap; projectId: number; aspectRatio: string; version: number; fonts: FontFamily[] }) {
+export function PreviewStage({ clock, content, assets, projectId, aspectRatio, version, fonts, moving }: { clock: Clock; content: TimelineContent; assets: AssetMap; projectId: number; aspectRatio: string; version: number; fonts: FontFamily[]; moving: Set<number> }) {
   const position = useTime(clock), playing = usePlaying(clock), duration = useMemo(() => contentDuration(content), [content]);
   const time = duration ? Math.min(position, duration - 1) : 0; // At the very end, keep showing the last moment.
   const [problems, setProblems] = useState<Set<string>>(new Set());
@@ -74,6 +74,7 @@ export function PreviewStage({ clock, content, assets, projectId, aspectRatio, v
         const layer = (children: (style: CSSProperties | undefined) => ReactNode) => <EffectLayer key={clip.uid} clip={clip} time={time} opacity={opacity} className={className}>{children}</EffectLayer>;
         if (clip.kind === "text") return layer(style => <TitleText clip={clip} lineHeight={lineHeights.get(clip.text_style!.font.toLowerCase()) ?? DEFAULT_LINE_HEIGHT} style={style} />);
         if (asset?.kind === "video") return layer(style => <SyncedMedia clock={clock} clip={clip} type="video" src={mediaUrl(projectId, "asset", asset.id)} limit={asset.duration_ms ?? mediaLimit(clip, assets)} muted={track.muted || clip.muted || clip.kind !== "asset"} {...levels(track, clip, speech)} className={media} style={style} onProblem={onProblem} />);
+        if (clip.kind === "geo_scene" && clip.geo_scene_id && moving.has(clip.geo_scene_id)) return layer(style => <LiveMap projectId={projectId} sceneId={clip.geo_scene_id!} version={version} label={clip.label} ms={clip.source_in_ms + Math.max(0, time - clip.start_ms)} className={media} style={style} onProblem={() => onProblem(clip)} />);
         const source = asset ? mediaUrl(projectId, "asset", asset.id) : clip.kind === "storyboard_scene" && clip.storyboard_scene_id ? mediaUrl(projectId, "storyboard", clip.storyboard_scene_id, version) : clip.kind === "geo_scene" && clip.geo_scene_id ? mediaUrl(projectId, "geo", clip.geo_scene_id, version) : null;
         return layer(style => source ? <img src={source} alt={clip.label} className={media} style={style} onError={() => onProblem(clip)} /> : <div className="stage-missing" style={style}>Source removed: {clip.label}</div>);
       })}

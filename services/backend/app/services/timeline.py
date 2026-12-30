@@ -12,7 +12,7 @@ from app.models import (
     GeoScene, MediaAsset, NarrationSegment, ProductionTimeline, ScriptDocument, Storyboard, StoryboardScene, TimelineClip, TimelineTrack,
 )
 from app.schemas.production import MAX_MEDIA_CLIPS, MAX_SUBTITLES, ClipIn, Effects, ExportSettings, SubtitleStyle, TextStyle, TimelineSave
-from app.services import fonts
+from app.services import camera, fonts
 from app.services.media import MediaError, is_available, thumbnail_path
 
 REFERENCES = {"asset": "asset_id", "storyboard_scene": "storyboard_scene_id", "geo_scene": "geo_scene_id", "narration": "narration_segment_id"}
@@ -33,6 +33,7 @@ class Sources:
     geo: dict[int, GeoScene]
     narration: dict[int, NarrationSegment]
     maps_by_scene: dict[int, GeoScene]
+    map_pictures: dict[int, MediaAsset]  # Pictures pinned to these maps.
 
     def lookup(self, field: str) -> dict:
         return {"asset_id": self.assets, "storyboard_scene_id": self.scenes, "geo_scene_id": self.geo, "narration_segment_id": self.narration}[field]
@@ -58,13 +59,22 @@ def load_sources(project_id: int, clips, db: Session) -> Sources:
     if scenes:
         for row in db.scalars(owned_geo.where(GeoScene.storyboard_scene_id.is_not(None)).order_by(GeoScene.id)).all():
             linked.setdefault(row.storyboard_scene_id, row)
+    geo = fetch(owned_geo, GeoScene, ids("geo_scene_id"))
+    maps_by_scene = {key: row for key, row in linked.items() if key in scenes}
     return Sources(
         assets=fetch(select(MediaAsset).where(MediaAsset.project_id == project_id), MediaAsset, ids("asset_id")),
         scenes=scenes,
-        geo=fetch(owned_geo, GeoScene, ids("geo_scene_id")),
+        geo=geo,
         narration=fetch(owned_narration, NarrationSegment, ids("narration_segment_id")),
-        maps_by_scene={key: row for key, row in linked.items() if key in scenes},
+        maps_by_scene=maps_by_scene,
+        map_pictures=map_pictures(project_id, [*geo.values(), *maps_by_scene.values()], db),
     )
+
+
+def map_pictures(project_id: int, maps: list[GeoScene], db: Session) -> dict[int, MediaAsset]:
+    wanted = {row["asset_id"] for scene in maps for row in scene.overlays or []}
+    rows = db.scalars(select(MediaAsset).where(MediaAsset.project_id == project_id, MediaAsset.id.in_(wanted))).all() if wanted else []
+    return {asset.id: asset for asset in rows}
 
 
 def _reject(code: str, message: str, status: int = 422) -> MediaError:
@@ -182,6 +192,10 @@ def find_issues(tracks: list[tuple[TimelineTrack, list[TimelineClip]]], sources:
                 add("error", "media_missing", f"The media file “{asset.name}” is missing. Import it again and replace {name}.", clip)
             elif asset and clip.kind in ("asset", "narration") and asset.duration_ms is not None and clip.source_in_ms + clip.duration_ms > asset.duration_ms + TRIM_TOLERANCE_MS:
                 add("error", "invalid_trim", f"{name} is trimmed past the end of its media.", clip)
+            shown = sources.geo.get(clip.geo_scene_id) or sources.maps_by_scene.get(clip.storyboard_scene_id)
+            pinned = [sources.map_pictures.get(row["asset_id"]) for row in (shown.overlays or [] if shown else []) if row.get("visible", True)]
+            if any(picture is None or not is_available(picture) for picture in pinned):
+                add("warning", "map_picture_missing", f"A picture on the map {name} is missing, so the map is shown without it.", clip)
             if clip.kind == "text" and (font := (clip.text_style or {}).get("font")) and not fonts.is_installed(font):
                 add("warning", "font_missing", f"The font “{font}” used by {name} is not installed, so another font will be used.", clip)
             if clip.kind == "narration" and clip.asset_id is None:
@@ -227,7 +241,7 @@ def timeline_out(timeline: ProductionTimeline, db: Session) -> dict:
         "id": timeline.id, "project_id": timeline.project_id, "name": timeline.name, "revision": timeline.revision,
         "subtitle_style": SubtitleStyle(**timeline.subtitle_style).model_dump(), "export_settings": ExportSettings(**timeline.export_settings).model_dump(),
         "tracks": result, "chapters": timeline.chapters or [], "duration_ms": max((clip.start_ms + clip.duration_ms for _, clips in tracks for clip in clips), default=0),
-        "issues": find_issues(tracks, sources), "updated_at": timeline.updated_at,
+        "issues": find_issues(tracks, sources), "defaults": timeline.defaults, "updated_at": timeline.updated_at,
     }
 
 
@@ -259,6 +273,6 @@ def project_sources(project_id: int, db: Session) -> dict:
                 "narration": [{"id": item.id, "text": item.text, "estimated_duration_seconds": item.estimated_duration_seconds} for item in sorted(scene.narration_segments, key=lambda item: item.segment_number)],
             } for scene in board.scenes],
         } for board in boards],
-        "geo_scenes": [{"id": scene.id, "name": scene.name, "storyboard_scene_id": scene.storyboard_scene_id, "markers": len(scene.markers), "routes": len(scene.routes), "regions": len(scene.regions),
+        "geo_scenes": [{"id": scene.id, "name": scene.name, "storyboard_scene_id": scene.storyboard_scene_id, "markers": len(scene.markers), "routes": len(scene.routes), "regions": len(scene.regions), "camera_ms": camera.duration_ms(scene.camera),
                         "places": list(dict.fromkeys(marker.label for marker in scene.markers if marker.visible and marker.label.strip()))[:MAX_PLACES]} for scene in geo],
     }

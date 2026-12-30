@@ -1,4 +1,4 @@
-import type { Chapter, Clip, Effects, SourceMap, TextPreset, TimelineContent, Track } from "../../types/production";
+import type { Chapter, Clip, Effects, SourceMap, TextPreset, TimelineContent, TimelineDefaults, Track } from "../../types/production";
 import { motionEffects, NEUTRAL, placementAt } from "./effects";
 import { textClip } from "./titles";
 import { addTrack, clipEnd, findClip, freeStart, insertClips, isTouching, makeClip, mapClip, mapTrack, mediaLimit, MIN_CLIP_MS, newUid, sorted, trackEnd, trackFor, updateClip, type AssetMap } from "./timelineModel";
@@ -28,7 +28,7 @@ export function splitClip(content: TimelineContent, uid: string, time: number, a
   const middle = placementAt(clip.effects, length / clip.duration_ms), moving = clip.effects.move_to !== null;
   const first: Clip = { ...clip, duration_ms: length, fade_out_ms: 0, crossfade_ms: Math.min(clip.crossfade_ms, length), fade_in_ms: Math.min(clip.fade_in_ms, length), effects: moving ? { ...clip.effects, move_to: middle } : clip.effects };
   const second: Clip = {
-    ...clip, uid: newUid(), start_ms: at, duration_ms: clip.duration_ms - length, source_in_ms: playable ? clip.source_in_ms + length : clip.source_in_ms, fade_in_ms: 0, crossfade_ms: 0,
+    ...clip, uid: newUid(), start_ms: at, duration_ms: clip.duration_ms - length, source_in_ms: playable || clip.kind === "geo_scene" ? clip.source_in_ms + length : clip.source_in_ms, fade_in_ms: 0, crossfade_ms: 0,
     fade_out_ms: Math.min(clip.fade_out_ms, clip.duration_ms - length), effects: moving ? { ...clip.effects, placement: middle } : clip.effects,
   };
   const rest = track.clips.filter(item => item.uid !== uid && item.uid !== next?.uid);
@@ -102,12 +102,37 @@ const MAP_MS = 6000, MAP_FADE_MS = 1000;
 /** Maps one after another, each dissolving into the next with a slow zoom, and labelled if wanted. */
 export function insertMapSequence(content: TimelineContent, maps: SourceMap[], options: { visualTrack?: string | null; transition: Effects["transition"]; labels: boolean }): TimelineContent {
   let [next, track] = trackFor(content, "visual", options.visualTrack);
-  const clips = maps.map((map, index): Clip => ({ ...mapClip(map), duration_ms: MAP_MS, effects: { ...NEUTRAL, ...motionEffects(index % 2 ? "zoom_out" : "zoom_in"), transition: options.transition } }));
+  // A map with its own camera move plays that; the others get a slow zoom.
+  const clips = maps.map((map, index): Clip => ({ ...mapClip(map), duration_ms: map.camera_ms || MAP_MS, effects: { ...NEUTRAL, ...(map.camera_ms ? {} : motionEffects(index % 2 ? "zoom_out" : "zoom_in")), transition: options.transition } }));
   next = insertClips(next, track, clips, trackEnd(next.tracks.find(item => item.uid === track)!));
   const placed = new Set(clips.map(clip => clip.uid));
   next = mapTrack(next, track, row => ({ ...row, clips: row.clips.map((clip, index) => placed.has(clip.uid) && isTouching(row.clips[index - 1], clip) && !row.clips[index - 1].fade_out_ms ? { ...clip, crossfade_ms: Math.min(MAP_FADE_MS, row.clips[index - 1].duration_ms) } : clip) }));
   if (options.labels) for (const { uid } of clips) { const clip = findClip(next, uid)?.clip; if (clip) next = addText(next, "location", clip.start_ms + MAP_FADE_MS, clip.label).content; }
   return next;
+}
+
+// ── Template defaults ───────────────────────────────────────────────────────
+
+/** Give new pictures the length and look that the timeline's template sets. */
+export function withDefaults(clips: Clip[], defaults: TimelineDefaults | null, assets: AssetMap): Clip[] {
+  if (!defaults) return clips;
+  return clips.map(clip => {
+    if (clip.kind === "text") return { ...clip, text_style: defaults.text_styles[clip.text_style!.preset] ?? clip.text_style };
+    const still = clip.kind === "asset" && assets.get(clip.asset_id!)?.kind === "image";
+    return { ...clip, effects: defaults.look, duration_ms: still ? defaults.picture_ms : clip.duration_ms };
+  });
+}
+
+/** Blend new clips into the ones directly before them, as the template sets. */
+export function joinWithDefaults(content: TimelineContent, uids: string[], defaults: TimelineDefaults | null): TimelineContent {
+  if (!defaults || defaults.transition === "none") return content;
+  const transition = defaults.transition;
+  return uids.reduce((next, uid) => {
+    const found = findClip(next, uid), previous = found?.previous;
+    if (!found || !previous || !isTouching(previous, found.clip) || previous.fade_out_ms || previous.kind === "text") return next;
+    const crossfade_ms = Math.min(defaults.transition_ms, Math.floor(previous.duration_ms / 2), Math.floor(found.clip.duration_ms / 2));
+    return updateClip(next, uid, { crossfade_ms, effects: { ...found.clip.effects, transition } });
+  }, content);
 }
 
 // ── Tracks ──────────────────────────────────────────────────────────────────

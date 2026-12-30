@@ -10,21 +10,23 @@ import re
 import shutil
 import threading
 import uuid
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from app.core import paths
 from app.core.config import settings
 from app.models import GeoScene, StoryboardScene
+from app.services.camera import View, unit
 from app.services.media import MediaError, run_tool
 
 FONT = "Segoe UI"
 SUBPIXEL = 8  # \p4 drawings use 1/8-pixel units.
 MARGIN = 40  # Shapes are clipped this far outside the frame so clip edges stay invisible.
 REFERENCE_WIDTH = 800  # Saved zooms were framed in the ~520x440 px workspace map; this keeps that view inside the frame.
-MAX_LATITUDE = 85.0511
 MAX_CACHED_STILLS = 200
 # The offline Natural Earth data already ships with the desktop workspace; it is shared, not copied.
-WORLD_DATA = Path(__file__).resolve().parents[4] / "apps" / "desktop" / "src" / "features" / "geo" / "data" / "worldCountries.json"
+WORLD_DATA = paths.world_data_file()
 _still_slots = threading.Semaphore(2)
 
 _HEADER = """[Script Info]
@@ -82,6 +84,18 @@ def _world() -> list:
     return [feature["geometry"] for feature in data["features"]]
 
 
+@lru_cache(maxsize=1)
+def countries() -> dict[str, list[tuple[float, float]]]:
+    """Each country's name with the outline of its largest part, in map coordinates."""
+    data = json.loads(WORLD_DATA.read_text(encoding="utf-8"))
+    result = {}
+    for feature in data["features"]:
+        parts = _polygon_units(feature["geometry"])
+        if parts:
+            result[feature["properties"]["name"]] = max(parts, key=lambda part: (part.high[0] - part.low[0]) * (part.high[1] - part.low[1])).rings[0]
+    return result
+
+
 def _polygons(geometry: dict | None):
     kind = (geometry or {}).get("type")
     if kind == "Polygon":
@@ -128,59 +142,102 @@ def _path(points: list[tuple[float, float]]) -> str:
     return f"m {units[0]} l {' '.join(units[1:])}"
 
 
-def _shape(paths: list[str], *, fill: str, opacity: float = 1.0, stroke: str | None = None, stroke_width: float = 0, layer: int = 0) -> str:
+def _shape(paths: list[str], *, fill: str, opacity: float = 1.0, stroke: str | None = None, stroke_width: float = 0, layer: int = 0, **time: str) -> str:
     if not paths:
         return ""
     alpha = f"&H{round((1 - min(1, max(0, opacity))) * 255):02X}&"
     border = f"\\bord{stroke_width:.2f}\\3c{ass_colour(stroke)}" if stroke and stroke_width else "\\bord0"
-    return _event(f"{{\\an7\\pos({-MARGIN},{-MARGIN})\\1c{ass_colour(fill)}\\1a{alpha}{border}\\p4}}{' '.join(paths)}{{\\p0}}", layer=layer)
+    return _event(f"{{\\an7\\pos({-MARGIN},{-MARGIN})\\1c{ass_colour(fill)}\\1a{alpha}{border}\\p4}}{' '.join(paths)}{{\\p0}}", layer=layer, **time)
+
+
+Ring = list[tuple[float, float]]
+
+
+@dataclass(frozen=True)
+class _Polygon:
+    """A polygon in Mercator coordinates from 0 to 1, with its bounds."""
+
+    rings: list[Ring]
+    low: tuple[float, float]
+    high: tuple[float, float]
+
+
+def _polygon_units(geometry: dict | None) -> list[_Polygon]:
+    result = []
+    for rings in _polygons(geometry):
+        units = [[unit(point[0], point[1]) for point in ring] for ring in rings if len(ring) >= 4]
+        if units:
+            xs, ys = [x for x, _ in units[0]], [y for _, y in units[0]]
+            result.append(_Polygon(units, (min(xs), min(ys)), (max(xs), max(ys))))
+    return result
+
+
+@lru_cache(maxsize=1)
+def _world_units() -> list[list[_Polygon]]:
+    return [_polygon_units(geometry) for geometry in _world()]
 
 
 class _Projection:
-    """Web Mercator, as used by the Leaflet workspace."""
+    """Web Mercator, as used by the Leaflet workspace, turned around the centre by the camera's bearing."""
 
-    def __init__(self, scene: GeoScene, width: int, height: int):
+    def __init__(self, view: View, width: int, height: int):
         self.width, self.height = width, height
         self.scale = max(width, height) / REFERENCE_WIDTH
-        self.world = 256 * 2 ** scene.zoom * self.scale
-        x, y = self._raw(scene.center_lon, scene.center_lat)
-        self.dx, self.dy = width / 2 - x, height / 2 - y
+        self.world = 256 * 2 ** view.zoom * self.scale
+        self.dx, self.dy = width / 2 - view.x * self.world, height / 2 - view.y * self.world
+        self.low, self.high = (-MARGIN, -MARGIN), (width + MARGIN, height + MARGIN)
+        self.turn = math.radians(view.bearing % 360)
+        if self.turn:
+            self.cos, self.sin = math.cos(self.turn), math.sin(self.turn)
+            # Everything that a turned frame can show, before turning.
+            across = (abs(self.cos) * (width + 2 * MARGIN) + abs(self.sin) * (height + 2 * MARGIN)) / 2
+            down = (abs(self.sin) * (width + 2 * MARGIN) + abs(self.cos) * (height + 2 * MARGIN)) / 2
+            self.low, self.high = (width / 2 - across, height / 2 - down), (width / 2 + across, height / 2 + down)
 
-    def _raw(self, lon: float, lat: float) -> tuple[float, float]:
-        lat = math.radians(max(-MAX_LATITUDE, min(MAX_LATITUDE, lat)))
-        return (lon + 180) / 360 * self.world, (1 - math.log(math.tan(lat) + 1 / math.cos(lat)) / math.pi) / 2 * self.world
+    def flat(self, point: tuple[float, float]) -> tuple[float, float]:
+        return point[0] * self.world + self.dx, point[1] * self.world + self.dy
 
-    def __call__(self, lon: float, lat: float) -> tuple[float, float]:
-        x, y = self._raw(lon, lat)
-        return x + self.dx, y + self.dy
+    def turned(self, x: float, y: float) -> tuple[float, float]:
+        if not self.turn:
+            return x, y
+        x, y = x - self.width / 2, y - self.height / 2
+        return self.width / 2 + x * self.cos + y * self.sin, self.height / 2 - x * self.sin + y * self.cos
 
     def copies(self, low_x: float, high_x: float):
         """Offsets of every repeated world copy whose span reaches the frame."""
-        first = math.ceil((-MARGIN - high_x) / self.world)
-        last = math.floor((self.width + MARGIN - low_x) / self.world)
+        first = math.ceil((self.low[0] - high_x) / self.world)
+        last = math.floor((self.high[0] - low_x) / self.world)
         return [k * self.world for k in range(first, last + 1)]
 
-    def polygon_paths(self, geometry: dict) -> list[str]:
+    def outline(self, points: Ring, clockwise: bool) -> str | None:
+        points = _clip(points, self.low, self.high)
+        if self.turn and points:
+            points = _clip([self.turned(x, y) for x, y in points], (-MARGIN, -MARGIN), (self.width + MARGIN, self.height + MARGIN))
+        return _path(_oriented(points, clockwise)) if len(points) >= 3 else None
+
+    def polygon_paths(self, polygons: list[_Polygon]) -> list[str]:
         paths = []
-        low, high = (-MARGIN, -MARGIN), (self.width + MARGIN, self.height + MARGIN)
-        for rings in _polygons(geometry):
-            projected = [[self(point[0], point[1]) for point in ring] for ring in rings if len(ring) >= 4]
-            if not projected:
+        for polygon in polygons:
+            (left, top), (right, bottom) = self.flat(polygon.low), self.flat(polygon.high)
+            if bottom < self.low[1] or top > self.high[1]:
                 continue
-            for offset in self.copies(min(x for x, _ in projected[0]), max(x for x, _ in projected[0])):
+            offsets = self.copies(left, right)
+            if not offsets:
+                continue
+            projected = [[self.flat(point) for point in ring] for ring in polygon.rings]
+            for offset in offsets:
                 for index, ring in enumerate(projected):
-                    points = _clip([(x + offset, y) for x, y in ring[:-1]], low, high)
-                    if len(points) >= 3:
-                        # Holes wind the other way so the non-zero fill leaves them empty.
-                        paths.append(_path(_oriented(points, clockwise=index == 0)))
+                    # Holes wind the other way so the non-zero fill leaves them empty.
+                    path = self.outline([(x + offset, y) for x, y in ring[:-1]], clockwise=index == 0)
+                    if path:
+                        paths.append(path)
         return paths
 
-    def line_paths(self, points: list, width: float, style: str) -> list[str]:
+    def line_paths(self, points: Ring, width: float, style: str) -> list[str]:
         """Build a stroke from segment quads and round joints; ASS drawings have no open strokes."""
         paths: list[str] = []
-        projected = [self(point[0], point[1]) for point in points]
+        projected = [self.flat(point) for point in points]
         dash, gap = {"dashed": (width * 5, width * 3), "dotted": (width * 0.1, width * 2.2)}.get(style, (0, 0))
-        low, high = (-MARGIN, -MARGIN), (self.width + MARGIN, self.height + MARGIN)
         for offset in self.copies(min(x for x, _ in projected), max(x for x, _ in projected)):
             for (x1, y1), (x2, y2) in zip(projected, projected[1:]):
                 length = math.hypot(x2 - x1, y2 - y1)
@@ -201,48 +258,74 @@ class _Projection:
                     half = width / 2
                     capsule = [(a[0] + half * math.cos(t), a[1] + half * math.sin(t)) for t in (math.atan2(uy, ux) + math.pi / 2 + math.pi * i / 6 for i in range(7))]
                     capsule += [(b[0] + half * math.cos(t), b[1] + half * math.sin(t)) for t in (math.atan2(uy, ux) - math.pi / 2 + math.pi * i / 6 for i in range(7))]
-                    clipped = _clip(capsule, low, high)
-                    if len(clipped) >= 3:
-                        paths.append(_path(_oriented(clipped, clockwise=True)))
+                    path = self.outline(capsule, clockwise=True)
+                    if path:
+                        paths.append(path)
         return paths
+
+    def positions(self, point: tuple[float, float], reach: float) -> Ring:
+        """Every place on screen where a point of the map shows, up to the margin around the frame."""
+        x, y = self.flat(point)
+        spots = (self.turned(x + offset, y) for offset in self.copies(x - reach, x + reach))
+        return [(x, y) for x, y in spots if -MARGIN < x < self.width + MARGIN and -MARGIN < y < self.height + MARGIN]
+
+
+class MapArt:
+    """The visible content of a map scene, ready to be drawn from any camera position."""
+
+    def __init__(self, scene: GeoScene):
+        hidden_types = {layer.layer_type for layer in scene.layers if not layer.visible}
+        hidden_layers = {layer.id for layer in scene.layers if not layer.visible}
+        self.home = View(*unit(scene.center_lon, scene.center_lat), scene.zoom)
+        self.world = _world_units() if "base" not in hidden_types else []
+        self.regions = [
+            (_polygon_units(region.geojson), {"fill": region.fill_color, "opacity": region.fill_opacity, "stroke": region.stroke_color}, region.stroke_width)
+            for region in scene.regions if region.visible
+        ] if "regions" not in hidden_types else []
+        self.routes = [
+            ([unit(point[0], point[1]) for point in route.points], route.width, route.line_style, route.color)
+            for route in scene.routes if len(route.points or []) >= 2 and route.width > 0
+        ] if "routes" not in hidden_types else []
+        self.markers = [
+            (unit(marker.longitude, marker.latitude), marker.size, marker.color, ass_text(marker.label) if "labels" not in hidden_types and marker.label else "")
+            for marker in scene.markers if marker.visible and marker.layer_id not in hidden_layers
+        ] if "markers" not in hidden_types else []
+
+    def header(self, width: int, height: int) -> str:
+        scale = max(width, height) / REFERENCE_WIDTH
+        return _HEADER.format(width=width, height=height, styles="\n".join((
+            _style("Shape", 20),
+            _style("Label", 20 * scale, colour="#f2f0e8", outline_colour="#10130f", outline=1.6 * scale, align=4, bold=True),
+        )))
+
+    def events(self, view: View, width: int, height: int, start: str = "0:00:00.00", end: str = "9:59:59.00") -> str:
+        project = _Projection(view, width, height)
+        scale = project.scale
+        time = {"start": start, "end": end}
+        out = [_event(f"{{\\an7\\pos(0,0)\\bord0\\1c{ass_colour('#15201f')}\\p1}}m 0 0 l {width} 0 {width} {height} 0 {height}{{\\p0}}", **time)]
+        for polygons in self.world:
+            out.append(_shape(project.polygon_paths(polygons), fill="#253532", stroke="#546d69", stroke_width=0.65 * scale, layer=1, **time))
+        for polygons, look, stroke_width in self.regions:
+            out.append(_shape(project.polygon_paths(polygons), **look, stroke_width=stroke_width * scale / 2, layer=2, **time))
+        for points, line_width, line_style, colour in self.routes:
+            out.append(_shape(project.line_paths(points, line_width * scale * 1.3, line_style), fill=colour, layer=3, **time))
+        for point, size, colour, label in self.markers:
+            radius = max(3, size * 0.7) * scale
+            for x, y in project.positions(point, radius):
+                circle = [(x + radius * math.cos(i * math.pi / 16), y + radius * math.sin(i * math.pi / 16)) for i in range(32)]
+                out.append(_shape([_path(_clip(circle, (-MARGIN, -MARGIN), (width + MARGIN, height + MARGIN)))], fill=colour, stroke="#f2f0e8", stroke_width=1.2 * scale, layer=4, **time))
+                if label:
+                    out.append(_event(f"{{\\an4\\pos({x + radius + 7 * scale:.1f},{y:.1f})\\q2}}{label}", layer=5, style="Label", **time))
+        return "".join(out)
+
+
+def region_points(geojson: dict) -> list[tuple[float, float]]:
+    return [point for polygon in _polygon_units(geojson) for point in polygon.rings[0]]
 
 
 def map_ass(scene: GeoScene, width: int, height: int) -> str:
-    project = _Projection(scene, width, height)
-    scale = project.scale
-    hidden_types = {layer.layer_type for layer in scene.layers if not layer.visible}
-    hidden_layers = {layer.id for layer in scene.layers if not layer.visible}
-    labels_visible = "labels" not in hidden_types
-    out = [_HEADER.format(width=width, height=height, styles="\n".join((
-        _style("Shape", 20),
-        _style("Label", 20 * scale, colour="#f2f0e8", outline_colour="#10130f", outline=1.6 * scale, align=4, bold=True),
-    )))]
-    out.append(_event(f"{{\\an7\\pos(0,0)\\bord0\\1c{ass_colour('#15201f')}\\p1}}m 0 0 l {width} 0 {width} {height} 0 {height}{{\\p0}}"))
-    if "base" not in hidden_types:
-        for geometry in _world():
-            out.append(_shape(project.polygon_paths(geometry), fill="#253532", stroke="#546d69", stroke_width=0.65 * scale, layer=1))
-    if "regions" not in hidden_types:
-        for region in scene.regions:
-            if region.visible:
-                out.append(_shape(project.polygon_paths(region.geojson), fill=region.fill_color, opacity=region.fill_opacity, stroke=region.stroke_color, stroke_width=region.stroke_width * scale / 2, layer=2))
-    if "routes" not in hidden_types:
-        for route in scene.routes:
-            if len(route.points or []) >= 2 and route.width > 0:
-                out.append(_shape(project.line_paths(route.points, route.width * scale * 1.3, route.line_style), fill=route.color, layer=3))
-    if "markers" not in hidden_types:
-        for marker in scene.markers:
-            if not marker.visible or marker.layer_id in hidden_layers:
-                continue
-            x, y = project(marker.longitude, marker.latitude)
-            radius = max(3, marker.size * 0.7) * scale
-            for offset in project.copies(x - radius, x + radius):
-                if not (-MARGIN < x + offset < width + MARGIN and -MARGIN < y < height + MARGIN):
-                    continue
-                circle = [(x + offset + radius * math.cos(i * math.pi / 16), y + radius * math.sin(i * math.pi / 16)) for i in range(32)]
-                out.append(_shape([_path(_clip(circle, (-MARGIN, -MARGIN), (width + MARGIN, height + MARGIN)))], fill=marker.color, stroke="#f2f0e8", stroke_width=1.2 * scale, layer=4))
-                if labels_visible and marker.label:
-                    out.append(_event(f"{{\\an4\\pos({x + offset + radius + 7 * scale:.1f},{y:.1f})\\q2}}{ass_text(marker.label)}", layer=5, style="Label"))
-    return "".join(out)
+    art = MapArt(scene)
+    return art.header(width, height) + art.events(art.home, width, height)
 
 
 # ── Title cards ───────────────────────────────────────────────────────────────
@@ -291,11 +374,11 @@ def subtitles_ass(cues: list[tuple[float, float, str]], style: dict, width: int,
 def render_still(ass: str, width: int, height: int, *, transparent: bool = False) -> Path:
     """Rasterise a drawing once and reuse it while its content stays the same."""
     if not transparent:
-        return _cached_still(f"{width}x{height}\n{ass}", ass, [f"color=c=black:s={width}x{height}:r=1", "-vf", "format=rgb24,ass=filename=still.ass"])
+        return cached_still(f"{width}x{height}\n{ass}", ass, [f"color=c=black:s={width}x{height}:r=1", "-vf", "format=rgb24,ass=filename=still.ass"])
     # FFmpeg's own transparent drawing misjudges half-transparent colours. Drawing on black and on white
     # instead shows exactly how much of the background each pixel lets through.
     dark, light = (f"color=c={colour}:s={width}x{height}:r=1,format=gbrp,ass=filename=still.ass" for colour in ("black", "white"))
-    return _cached_still(f"transparent {width}x{height}\n{ass}", ass, [
+    return cached_still(f"transparent {width}x{height}\n{ass}", ass, [
         f"{dark},split[dark][picture];{light}[light];[light][dark]blend=all_mode=subtract,negate,split[cover][plane];"
         "[plane]extractplanes=g[alpha];[picture][cover]blend=all_mode=divide[colour];[colour][alpha]alphamerge,format=rgba",
     ])
@@ -304,10 +387,10 @@ def render_still(ass: str, width: int, height: int, *, transparent: bool = False
 def noise_still(width: int, height: int) -> Path:
     """Evenly distributed grain for dissolves, coarse enough to survive video compression."""
     source = f"color=c=black:s={max(2, width // 4)}x{max(2, height // 4)}:r=1,format=gray,geq=lum='random(1)*255.99'"
-    return _cached_still(f"noise {width}x{height}", "", [source])
+    return cached_still(f"noise {width}x{height}", "", [source])
 
 
-def _cached_still(key: str, ass: str, source: list[str]) -> Path:
+def cached_still(key: str, ass: str, source: list[str]) -> Path:
     folder = settings.resolved_media_dir() / "cache" / "stills"
     target = folder / f"{hashlib.sha256(key.encode()).hexdigest()}.png"
     if target.exists():

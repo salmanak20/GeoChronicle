@@ -44,6 +44,7 @@ env/
 # Common build output
 /build/
 /dist/
+/release/
 
 # IDE, editor, and operating system files
 .vscode/

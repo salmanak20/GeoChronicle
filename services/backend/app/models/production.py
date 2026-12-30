@@ -35,6 +35,8 @@ class ProductionTimeline(Base):
     subtitle_style: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     export_settings: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     chapters: Mapped[list | None] = mapped_column(JSON)
+    # Styles that a template suggests for clips added later.
+    defaults: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 

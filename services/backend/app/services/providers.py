@@ -45,7 +45,7 @@ def _post_json(endpoint: str, *, headers: dict[str, str] | None, payload: dict[s
 
 def credential(service: str) -> str:
     try:
-        value = keyring.get_password("GeoChronicle", service)
+        value = keyring.get_password(settings.credential_service, service)
     except Exception as exc:
         raise ProviderUnavailable("Windows Credential Manager is unavailable. Configure the provider credential, then retry.") from exc
     if not value:

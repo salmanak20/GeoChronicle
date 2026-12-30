@@ -1,13 +1,17 @@
-//! Video production commands (Phases 6 and 7).
+//! Video production commands (Phases 6 to 8).
 //!
 //! File paths stay on this side of the IPC boundary: the web view can ask for a file dialog, but it can
 //! neither name a file to import nor learn where a file is stored.
 
-use crate::BackendManager;
+use crate::{BackendManager, blocking};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tauri::http::{Request, Response, StatusCode, header};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
@@ -241,12 +245,14 @@ pub fn import_media_assets(
     manager: Manager,
     project_id: i64,
 ) -> Result<Value, String> {
-    let picked = rfd::FileDialog::new()
-        .set_title("Import media into this project")
-        .add_filter("Supported media", &MEDIA_EXTENSIONS)
-        .set_parent(&window)
-        .pick_files()
-        .unwrap_or_default();
+    let picked = blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Import media into this project")
+            .add_filter("Supported media", &MEDIA_EXTENSIONS)
+            .set_parent(&window)
+            .pick_files()
+            .unwrap_or_default()
+    });
     let mut imported: Vec<Value> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
     for path in picked {
@@ -467,28 +473,78 @@ pub fn export_production_render(
     suggested_name: String,
 ) -> Result<bool, String> {
     let source = render_location(&manager, project_id, job_id)?;
-    let Some(target) = rfd::FileDialog::new()
-        .set_title("Save video as")
-        .set_file_name(safe_file_name(&suggested_name))
-        .add_filter("MP4 video", &["mp4"])
-        .set_parent(&window)
-        .save_file()
-    else {
-        return Ok(false);
-    };
-    // An existing file is only replaced once the whole copy has succeeded.
-    let partial = target.with_extension("mp4.partial");
-    let copied = fs::copy(&source, &partial).and_then(|_| fs::rename(&partial, &target));
-    if copied.is_err() {
-        let _ = fs::remove_file(&partial);
-        return Err(
-            "The video could not be saved there. Check the free space and permissions.".into(),
-        );
-    }
-    Ok(true)
+    let filter = ("MP4 video".to_string(), vec!["mp4".into()]);
+    save_copy(&window, &source, &suggested_name, "mp4", filter)
 }
 
-fn safe_file_name(name: &str) -> String {
+type Filter = (String, Vec<String>);
+
+pub fn pick_file(
+    window: &tauri::WebviewWindow,
+    title: &str,
+    kind: &str,
+    extensions: &[&str],
+) -> Option<PathBuf> {
+    blocking(|| {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter(kind, extensions)
+            .set_parent(window)
+            .pick_file()
+    })
+}
+
+pub fn save_copy(
+    window: &tauri::WebviewWindow,
+    source: &str,
+    name: &str,
+    extension: &str,
+    filter: Filter,
+) -> Result<bool, String> {
+    save_dialog(window, name, extension, filter, |target| {
+        fs::copy(source, target).map(|_| ())
+    })
+}
+
+/// Asks where to save, then writes. Returns false when the dialog is dismissed.
+pub fn save_dialog(
+    window: &tauri::WebviewWindow,
+    name: &str,
+    extension: &str,
+    (kind, extensions): Filter,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<bool, String> {
+    blocking(|| {
+        let Some(target) = rfd::FileDialog::new()
+            .set_title("Save as")
+            .set_file_name(safe_file_name(name, extension))
+            .add_filter(kind, &extensions)
+            .set_parent(window)
+            .save_file()
+        else {
+            return Ok(false);
+        };
+        write_whole(&target, write).map(|()| true)
+    })
+}
+
+/// An existing file is only replaced once the whole new one has been written.
+fn write_whole(
+    target: &Path,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let mut partial = target.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    write(&partial)
+        .and_then(|()| fs::rename(&partial, target))
+        .map_err(|_| {
+            let _ = fs::remove_file(&partial);
+            "The file could not be saved there. Check the free space and permissions.".into()
+        })
+}
+
+fn safe_file_name(name: &str, extension: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -502,9 +558,9 @@ fn safe_file_name(name: &str) -> String {
         .collect();
     let cleaned = cleaned.trim_matches([' ', '.', '-']);
     format!(
-        "{}.mp4",
+        "{}.{extension}",
         if cleaned.is_empty() {
-            "GeoChronicle video"
+            "GeoChronicle"
         } else {
             cleaned
         }
@@ -522,6 +578,15 @@ fn media_route(path: &str) -> Option<String> {
     let id = number(parts.next()?)?;
     if parts.next().is_some() {
         return None;
+    }
+    if let Some(part) = match kind {
+        "generated" => Some("content"),
+        "generated-thumbnail" => Some("thumbnail"),
+        _ => None,
+    } {
+        return Some(format!(
+            "/api/v1/projects/{project}/generation/files/{id}/{part}"
+        ));
     }
     let route = match kind {
         "asset" => format!("/assets/{id}/content"),
@@ -566,11 +631,10 @@ fn fetch_media(
     let (port, token) = manager
         .endpoint()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let mut upstream = reqwest::blocking::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|_| StatusCode::BAD_GATEWAY)?
+    let mut upstream = manager
+        .http
         .get(format!("http://127.0.0.1:{port}{route}"))
+        .timeout(REQUEST_TIMEOUT)
         .header("X-Geo-Token", token);
     if let Some(range) = request.headers().get(header::RANGE) {
         let range = range
@@ -611,6 +675,10 @@ mod tests {
         assert_eq!(
             media_route("/7/geo/3").as_deref(),
             Some("/api/v1/projects/7/production/stills/geo/3")
+        );
+        assert_eq!(
+            media_route("/7/generated/3").as_deref(),
+            Some("/api/v1/projects/7/generation/files/3/content")
         );
         for path in [
             "/",
@@ -655,13 +723,27 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_save_leaves_the_existing_file_alone() {
+        let target = std::env::temp_dir().join(format!("gc-save-{}.json", std::process::id()));
+        write_whole(&target, |path| fs::write(path, "first")).unwrap();
+        let failed = write_whole(&target, |path| {
+            fs::write(path, "half")?;
+            Err(std::io::Error::other("disk full"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "first");
+        assert!(!PathBuf::from(format!("{}.partial", target.display())).exists());
+        fs::remove_file(target).unwrap();
+    }
+
+    #[test]
     fn exported_names_are_valid_windows_file_names() {
         assert_eq!(
-            safe_file_name("Partition: 1947/48?"),
+            safe_file_name("Partition: 1947/48?", "mp4"),
             "Partition- 1947-48.mp4"
         );
-        assert_eq!(safe_file_name("..\\..\\"), "GeoChronicle video.mp4");
-        assert_eq!(safe_file_name("تقسیم"), "تقسیم.mp4");
+        assert_eq!(safe_file_name("..\\..\\", "json"), "GeoChronicle.json");
+        assert_eq!(safe_file_name("تقسیم", "mp4"), "تقسیم.mp4");
     }
 
     fn timeline(clip: Value) -> Result<TimelineInput, serde_json::Error> {
@@ -729,7 +811,7 @@ mod tests {
 
     #[test]
     fn media_requests_report_a_disconnected_backend() {
-        let manager = BackendManager::new();
+        let manager = BackendManager::new(crate::Runtime::locate());
         let request = Request::builder()
             .uri("http://gcmedia.localhost/1/asset/1")
             .body(Vec::new())

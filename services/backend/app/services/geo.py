@@ -19,6 +19,7 @@ from app.models import (
     GeoRegion,
     GeoRoute,
     GeoScene,
+    MediaAsset,
     Project,
     ResearchSession,
     ResearchSource,
@@ -267,6 +268,18 @@ def validate_storyboard_scene_link(storyboard_scene_id: int | None, project_id: 
         )
 
 
+def validate_pictures(overlays: list[Any] | None, project_id: int, db: Session) -> None:
+    """Pictures on a map must be images from the same project."""
+    if not overlays:
+        return
+    if len({row.uid for row in overlays}) != len(overlays):
+        raise HTTPException(422, {"code": "duplicate_ids", "message": "Pictures on a map need unique IDs"})
+    wanted = {row.asset_id for row in overlays}
+    found = set(db.scalars(select(MediaAsset.id).where(MediaAsset.id.in_(wanted), MediaAsset.project_id == project_id, MediaAsset.kind == "image")).all())
+    if wanted - found:
+        raise HTTPException(404, {"code": "picture_not_found", "message": "A picture on this map was not found in the project's media"})
+
+
 def validate_feature_links(
     project_id: int,
     db: Session,
@@ -464,6 +477,8 @@ def scene_out(s: GeoScene, *, include_children: bool = True) -> dict[str, Any]:
         "pitch": s.pitch,
         "aspect_ratio": s.aspect_ratio,
         "schema_version": s.schema_version,
+        "camera": s.camera,
+        "overlays": s.overlays or [],
         "created_at": format_date(s.created_at),
         "updated_at": format_date(s.updated_at),
     }
@@ -535,6 +550,8 @@ def duplicate_geo_scene(scene_id: int, project_id: int, db: Session) -> dict[str
         aspect_ratio=original.aspect_ratio,
         schema_version=original.schema_version,
         storyboard_scene_id=original.storyboard_scene_id,
+        camera=original.camera,
+        overlays=original.overlays,
     )
     db.add(copy)
     db.flush()

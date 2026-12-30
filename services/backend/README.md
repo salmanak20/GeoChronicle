@@ -1,6 +1,6 @@
-# GeoChronicle Backend (Phases 4–6)
+# GeoChronicle Backend
 
-Python 3.12 FastAPI service launched and supervised by the Tauri Rust process in development. It provides authenticated project management and research/content intelligence backed by SQLite, in addition to health/readiness and migration workflows. Phase 6 adds media storage, production timelines, and FFmpeg rendering, and Phase 7 adds effects, titles, track mixing, and chapters. AI image and audio generation are not included.
+Python 3.12 FastAPI service launched and supervised by the Tauri Rust process in development. It provides authenticated project management and research/content intelligence backed by SQLite, in addition to health/readiness and migration workflows. Phase 6 adds media storage, production timelines, and FFmpeg rendering, Phase 7 adds effects, titles, track mixing, and chapters, and Phase 8 adds AI generation, map cameras, templates, and backups.
 
 ## Setup and commands
 
@@ -21,7 +21,7 @@ Tauri exit requests authenticated shutdown and waits up to five seconds for the 
 
 ## Database
 
-The default database path is `%LOCALAPPDATA%\GeoChronicle\geochronicle.db`. Override it with `GEOCHRONICLE_DATABASE_URL` for local development. Startup applies Alembic migrations. Migration scripts are under `app/db/migrations`; do not change a persisted schema outside migrations. Tests use per-test temporary SQLite databases.
+The default database path is `%LOCALAPPDATA%\GeoChronicle\geochronicle.db`. Move everything with `GEOCHRONICLE_DATA_DIR`, or only the database with `GEOCHRONICLE_DATABASE_URL`. Startup applies Alembic migrations, after checking and backing up an existing database. Migration scripts are under `app/db/migrations`; do not change a persisted schema outside migrations. Tests use per-test temporary SQLite databases, and the backend refuses the real folder while testing.
 
 The desktop redirects backend stdout/stderr to `%LOCALAPPDATA%\GeoChronicle\logs\backend.log` to retain startup diagnostics. The per-launch token is not written to logs.
 
@@ -35,7 +35,7 @@ Migration `0003_content_intelligence` adds research sessions, deduplicated sourc
 
 Content routes below `/api/v1/content` require the same bearer authentication as project routes. They support provider status/configuration, research sessions and source details, claim review and fact-check suggestions, script versions/section editing/approval, storyboard generation, manual storyboard and scene creation, storyboard editing, and narration segmentation. An AI fact-check is stored as a suggestion; only the reviewer endpoint changes a claim's verification status. Editing/regenerating a script section revokes approval and removes narration derived from changed content. Narration planning accepts only scenes linked to approved script sections.
 
-Research search uses `SearchProvider`; JSON generation uses `AIProvider`. `none` disables either provider. Configure optional Tavily and OpenAI-compatible adapters with non-secret settings through Content Studio or `.env`. Set secrets in Windows Credential Manager using the backend's Windows account:
+Research search uses `SearchProvider`; JSON generation uses `AIProvider`. `none` disables either provider. Configure optional Tavily and OpenAI-compatible adapters with non-secret settings through Content Studio or `.env`. Save keys in the app under Settings, or in Windows Credential Manager from a terminal:
 
 ```powershell
 keyring set GeoChronicle tavily
@@ -126,8 +126,27 @@ All routes are under `/api/v1/projects/{project_id}/production`, require the lau
 
 **Tests:** `test_production_api.py` covers storage, ownership, validation, and saving. `test_production_render.py` creates small clips with FFmpeg, renders them, and checks the resulting files' pixels, loudness, and frame counts. It needs FFmpeg and no network. `test_advanced_editing.py` and `test_advanced_render.py` do the same for Phase 7.
 
-**Limits:** one subtitle style per timeline; no speed changes; one movement per clip rather than free keyframes; no curves or color wheels; videos that do not state their color space are read with FFmpeg's default; map bearing and pitch are not drawn; map layers hidden in the Geographic Workspace are left out of the video even though the workspace map still draws them; the world outline is read from the desktop source tree.
+**Limits:** one subtitle style per timeline; no speed changes; one movement per clip rather than free keyframes; no curves or color wheels; videos that do not state their color space are read with FFmpeg's default; map pitch is not drawn; map layers hidden in the Geographic Workspace are left out of the video even though the workspace map still draws them.
 
-## Limitations
+### AI generation, cameras, templates, and backups (Phase 8)
 
-The Python runtime and backend are not bundled as a Tauri sidecar. Release verification currently builds an unbundled executable; installed-app backend discovery and packaging are not implemented or claimed. AI-generated images, video, and speech remain out of scope. Production limits are listed under Video production.
+| Route under `/api/v1` | Purpose |
+| --- | --- |
+| `GET /ai/providers`, `PATCH /ai/providers/{id}`, `POST /ai/providers/{id}/check`, `GET /ai/providers/{id}/voices` | Providers, models, key status, and voices |
+| `PUT /ai/defaults` | Preferred model for each kind |
+| `PUT, DELETE /ai/credentials/{name}` | Save or remove a key. Keys are never returned |
+| `/projects/{id}/generation/jobs`, `/jobs/{id}/cancel`, `/jobs/{id}/retry` | Generation jobs |
+| `/projects/{id}/generation/files/{id}/import`, `/content`, `/thumbnail`, `/location` | Results |
+| `GET, POST /geo/camera/presets`, `DELETE /geo/camera/presets/{id}` | Built-in and saved camera presets |
+| `POST /geo/scenes/{id}/camera/preset`, `/camera/saved/{preset}` | Keyframes for a scene, returned without saving |
+| `/templates`, `/templates/{id}/duplicate`, `/file`, `/projects`, `/templates/import`, `/templates/from-timeline` | Templates |
+| `POST /projects/{id}/production/timelines/from-template/{template}` | A timeline from a template |
+| `GET /system/database`, `POST /system/backups` | Database health and backups |
+
+`run.py` ends with 21 if the database is damaged, 22 if it is from a newer version, and 23 if the service could not start.
+
+**Tests:** `test_generation.py` uses simulated provider answers and sends nothing. `test_map_camera.py`, `test_templates.py`, `test_database.py`, and `test_data_safety.py` cover the rest.
+
+## Packaging
+
+`geochronicle-backend.spec` packages the backend with PyInstaller, using the exact versions in `requirements-release.txt`. Run `scripts\build-release.ps1` rather than PyInstaller itself; see [Building a release](../../docs/BUILDING-A-RELEASE.md).

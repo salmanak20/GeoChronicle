@@ -10,7 +10,8 @@ PHASE_1_TO_4_TABLES = {
 }
 PHASE_5_TABLES = {'geo_scenes', 'geo_places', 'geo_markers', 'geo_routes', 'geo_regions', 'geo_layers'}
 PHASE_6_TABLES = {"media_assets", "production_timelines", "timeline_tracks", "timeline_clips", "render_jobs"}
-EXPECTED_TABLES = PHASE_1_TO_4_TABLES | PHASE_5_TABLES | PHASE_6_TABLES
+PHASE_8_TABLES = {"generation_jobs", "generated_files", "timeline_templates", "camera_presets"}
+EXPECTED_TABLES = PHASE_1_TO_4_TABLES | PHASE_5_TABLES | PHASE_6_TABLES | PHASE_8_TABLES
 
 
 def test_models_and_constraints(tmp_path):
@@ -36,6 +37,8 @@ def test_storyboard_scene_section_key_repair_migration(tmp_path, monkeypatch):
         connection.execute(text("INSERT INTO storyboards (id, script_id, schema_version) VALUES (1, 1, '1.1')"))
         connection.execute(text("CREATE TABLE storyboard_scenes (id INTEGER PRIMARY KEY, storyboard_id INTEGER NOT NULL, scene_number INTEGER NOT NULL, title VARCHAR(200) NOT NULL)"))
         connection.execute(text("INSERT INTO storyboard_scenes (id, storyboard_id, scene_number, title) VALUES (1, 1, 1, 'Preserved scene')"))
+        # Every real database at revision 0006 has this table; migration 0012 adds columns to it.
+        connection.execute(text("CREATE TABLE geo_scenes (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, title VARCHAR(200) NOT NULL)"))
         connection.execute(text("CREATE TABLE script_sections (id INTEGER PRIMARY KEY, script_id INTEGER NOT NULL, section_key VARCHAR(40) NOT NULL, title VARCHAR(160) NOT NULL, content TEXT NOT NULL, position INTEGER NOT NULL)"))
         connection.execute(text("INSERT INTO script_sections (id, script_id, section_key, title, content, position) VALUES (1, 1, 'hook', 'Hook', 'Preserved script', 0)"))
 
@@ -50,7 +53,7 @@ def test_storyboard_scene_section_key_repair_migration(tmp_path, monkeypatch):
         assert "approved" in section_columns
         assert connection.execute(text("SELECT content, approved FROM script_sections WHERE id = 1")).one() == ("Preserved script", 0)
         assert connection.execute(text("SELECT script_id, schema_version, title, description FROM storyboards WHERE id = 1")).one() == (1, "1.1", None, None)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0011_advanced_editing"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0012_ai_cameras_templates"
 
     command.downgrade(config, "0008_script_section_approval")
     with engine.connect() as connection:

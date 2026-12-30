@@ -1,21 +1,21 @@
 # GeoChronicle
 
-GeoChronicle is a local-first Windows desktop application for researching and developing geopolitical and historical documentary videos. Phase 4 adds source-grounded AI research, human-reviewed claims, versioned scripts, storyboards, and narration planning. Phase 5 adds offline maps, Phase 6 adds a production timeline and local video rendering, and Phase 7 adds advanced editing: effects, titles, audio mixing, and chapters. AI image, video, and speech generation are later work.
+GeoChronicle is a local-first Windows desktop application for researching and developing geopolitical and historical documentary videos. Phase 4 adds source-grounded AI research, human-reviewed claims, versioned scripts, storyboards, and narration planning. Phase 5 adds offline maps, Phase 6 adds a production timeline and local video rendering, Phase 7 adds advanced editing (effects, titles, audio mixing, and chapters), and Phase 8 adds AI pictures, video, and narration, moving maps, templates, and a Windows installer.
 
-**Current status:** Phases 1–7 are implemented. Phase 7 was verified on 2026-12-29, including a native walkthrough of the editor and frame-by-frame checks of the exported video. Results and known limitations are in the [development log](DEVELOPMENT-LOG.md).
+**Current status:** version 1.0.0; Phases 1–8 are implemented. AI providers have been tested only with simulated answers, not with real accounts. What was checked, and how, is in the [QA report](docs/QA-REPORT.md); known limitations are in the [development log](DEVELOPMENT-LOG.md).
 
-## Planned technology stack
+**To use GeoChronicle,** see [Installation](docs/INSTALLATION.md). The rest of this page is for developers.
+
+## Technology stack
 
 - **Desktop:** Tauri 2, Rust, React, TypeScript, Vite, Tailwind CSS, Zustand
 - **Backend:** Python 3.12, FastAPI, SQLAlchemy 2, SQLite, Alembic, Pydantic, WebSockets
-- **Media:** FFmpeg, FFprobe, Leaflet, GeoJSON, replaceable AI image and text-to-speech providers
+- **Media:** FFmpeg, FFprobe, Leaflet, GeoJSON, and replaceable adapters for AI pictures, video, and speech
 - **Quality:** Pytest, Vitest, React Testing Library, Ruff, TypeScript checks
-
-The repository includes an implemented subset of this stack; see phase notes below for current scope.
 
 ## Architecture overview
 
-The planned application is a local-first modular monolith. The Tauri desktop shell owns the native window and operating-system integration. React/TypeScript provides the production interface. A separately packaged local FastAPI process owns application workflows, persistence, jobs, provider adapters, and render orchestration. The frontend/backend boundary and proposed local communication are described in [ARCHITECTURE.md](ARCHITECTURE.md).
+The application is a local-first modular monolith. The Tauri desktop shell owns the native window and operating-system integration. React/TypeScript provides the production interface. A separately packaged local FastAPI process owns application workflows, persistence, jobs, provider adapters, and render orchestration. The frontend/backend boundary and proposed local communication are described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Projects and research records stay on the user's machine. AI capabilities use replaceable provider adapters; secrets are read server-side from Windows Credential Manager through Python keyring and are not stored in SQLite, source files, or logs. Remote providers receive the topic and source excerpts submitted for the requested operation.
 
@@ -23,12 +23,12 @@ Projects and research records stay on the user's machine. AI capabilities use re
 
 ```text
 apps/desktop/       Tauri 2 + React desktop shell
-services/backend/   Future Python API and application services
+services/backend/   Python API, application services, and packaging recipe
 packages/contracts/ Shared API and data contracts
 config/             Development and application configuration templates
 resources/          Development resources
-scripts/            Maintainer and developer scripts
-tests/              Automated tests, organized by component as they are added
+scripts/            Release build
+tests/release/      Acceptance test for a packaged copy
 docs/               Supplementary project documentation
 ```
 
@@ -67,8 +67,18 @@ The desktop shell dependencies are declared in `apps/desktop/package.json` and l
 
 ## Documentation
 
+For users:
+
+- [Installation](docs/INSTALLATION.md), [upgrading](docs/UPGRADING.md), and [backup and recovery](docs/BACKUP-AND-RECOVERY.md)
+- [Video editing](docs/VIDEO-EDITING.md), [map cameras](docs/MAP-CAMERA.md), [templates](docs/TIMELINE-TEMPLATES.md), and [AI](docs/AI-CONFIGURATION.md)
+- [Release notes](docs/RELEASE-NOTES.md)
+
+For developers:
+
 - [Architecture](ARCHITECTURE.md)
-- [Video editing guide](docs/VIDEO-EDITING.md)
+- [AI provider integration](docs/ai-provider-integration.md) and [camera keyframes](docs/CAMERA-KEYFRAMES.md)
+- [Building a release](docs/BUILDING-A-RELEASE.md)
+- [Phase 8 report](docs/PHASE-8-REPORT.md) and [QA report](docs/QA-REPORT.md)
 - [Development guidelines](DEVELOPMENT-GUIDELINES.md)
 - [Development log and environment audit](DEVELOPMENT-LOG.md)
 - [Example local configuration](.env.example)
@@ -77,7 +87,7 @@ The desktop shell dependencies are declared in `apps/desktop/package.json` and l
 
 ## Desktop shell
 
-The current app provides a data-backed dashboard and project workflows (create, browse, search, filter, sort, paginate, view, edit, and delete), plus the Phase 4 Content Studio. Create Video and Media Library are the production workspace. Templates remains an explicitly labeled placeholder. Native app development requires the Tauri Windows prerequisites listed above.
+The current app provides a data-backed dashboard and project workflows (create, browse, search, filter, sort, paginate, view, edit, and delete), plus the Phase 4 Content Studio. Create Video and Media Library are the production workspace. Native app development requires the Tauri Windows prerequisites listed above.
 
 ## Phase 4: research and content intelligence
 
@@ -93,7 +103,7 @@ Geographic records are project-scoped through authenticated Rust IPC and persist
 2. Under **Add a scene**, enter a title and optional narration or description. Saved scenes can be edited in place, and **Saved boards** reopens earlier storyboards.
 3. In the **Geographic Workspace**, select a map scene and pick a scene under **Storyboard link**. The choice is saved immediately. **Remove association** (or **No association**) clears it. Only the current project's storyboard scenes are listed.
 
-Tavily search and OpenAI-compatible JSON generation are optional adapters. Configure provider IDs/endpoints/model in the app or `.env`; install secrets with `keyring set GeoChronicle tavily` and `keyring set GeoChronicle openai`. Without credentials, local review/editing workflows remain available. See [backend setup](services/backend/README.md). Migration `0003_content_intelligence` adds the new tables while preserving existing projects. The Python backend is not bundled into a release executable.
+Tavily search and OpenAI-compatible JSON generation are optional adapters. Configure provider IDs/endpoints/model in the app or `.env`; install secrets with `keyring set GeoChronicle tavily` and `keyring set GeoChronicle openai`. Without credentials, local review/editing workflows remain available. See [backend setup](services/backend/README.md). Migration `0003_content_intelligence` adds the new tables while preserving existing projects.
 
 
 ## Phase 6: video production
@@ -110,10 +120,10 @@ Tavily search and OpenAI-compatible JSON generation are optional adapters. Confi
 
 Requirements and storage:
 
-- FFmpeg and FFprobe must be on `PATH`, installed through WinGet, or in the folder named by `GEOCHRONICLE_FFMPEG_DIR`. FFmpeg needs libx264, AAC, and libass. The app reports what is missing.
+- Installed copies bring their own FFmpeg. In development, FFmpeg and FFprobe must be on `PATH`, installed through WinGet, or in the folder named by `GEOCHRONICLE_FFMPEG_DIR`. FFmpeg needs libx264, AAC, and libass. The app reports what is missing.
 - Media and renders are stored in a `media` folder beside the database, by default `%LOCALAPPDATA%\GeoChronicle\media`. Set `GEOCHRONICLE_MEDIA_DIR` to use another drive.
 
-Speech is not generated. A narration clip keeps its text and is silent until a recording is attached to it. Design details are in [Architecture](ARCHITECTURE.md#phase-6-video-production), routes and limits in [backend setup](services/backend/README.md), and results in the [development log](DEVELOPMENT-LOG.md).
+A narration clip keeps its text and is silent until a recording is attached to it. The recording can be your own or made in AI Studio. Design details are in [Architecture](ARCHITECTURE.md#phase-6-video-production), routes and limits in [backend setup](services/backend/README.md), and results in the [development log](DEVELOPMENT-LOG.md).
 
 ## Phase 7: advanced editing
 
@@ -130,7 +140,7 @@ The [video editing guide](docs/VIDEO-EDITING.md) explains each of these and what
 
 ## Phase 2 backend foundation
 
-A local FastAPI service, SQLite models, Alembic migrations, authenticated lifecycle, and project-management API are implemented under `services/backend/`. Start the native development app from `apps/desktop` with `npm run tauri dev`; Rust launches and supervises the local Python virtualenv backend. The Python sidecar is not bundled or installed with the release executable. See [backend setup](services/backend/README.md).
+A local FastAPI service, SQLite models, Alembic migrations, authenticated lifecycle, and project-management API are implemented under `services/backend/`. Start the native development app from `apps/desktop` with `npm run tauri dev`; Rust launches and supervises the local Python virtualenv backend. A release build starts the packaged backend beside it instead. See [backend setup](services/backend/README.md).
 
 ## Phase 3: project management
 
@@ -138,4 +148,14 @@ Projects persist in `%LOCALAPPDATA%\GeoChronicle\geochronicle.db`. The API suppo
 
 Project fields are name (required, up to 200 characters), optional topic (500), description (5,000), target duration (30–7,200 seconds), aspect ratio, language, visual style, lifecycle status, and UTC creation/update timestamps. Status values are `draft`, `in_progress`, `completed`, and `archived`. Alembic migration `0002_project_management` adds the production settings fields and topic/status constraints/index while preserving existing project rows.
 
-Run the desktop tests from `apps/desktop`: `npm test`, `npm run typecheck`, `npm run build`, and `npm audit --audit-level=low`. Run backend tests from `services/backend` with `.\.venv\Scripts\python.exe -m pytest -q`; run migration checks with `.\.venv\Scripts\alembic.exe check`. Run Rust checks from `apps/desktop/src-tauri` with `cargo fmt -- --check`, `cargo check`, and `cargo test`. A Tauri dev run requires both Node dependencies and the repository-local Python virtual environment. There is no installer or packaged Python sidecar yet.
+Run the desktop tests from `apps/desktop`: `npm test`, `npm run typecheck`, `npm run build`, and `npm audit --audit-level=low`. Run backend tests from `services/backend` with `.\.venv\Scripts\python.exe -m pytest -q`; run migration checks with `.\.venv\Scripts\alembic.exe check`. Run Rust checks from `apps/desktop/src-tauri` with `cargo fmt -- --check`, `cargo check`, and `cargo test`. A Tauri dev run requires both Node dependencies and the repository-local Python virtual environment.
+
+## Phase 8: AI, moving maps, templates, and release
+
+- **AI Studio** creates pictures, video, and narration with your own provider accounts and imports the results you choose. API keys are kept in Windows Credential Manager. See the [AI guide](docs/AI-CONFIGURATION.md).
+- **Camera movement** in the Geographic Workspace animates maps with keyframes and nine presets. The export draws the same path as the preview. See the [map camera guide](docs/MAP-CAMERA.md).
+- **Templates** start a project with tracks, titles, maps, chapters, and a style. See the [template guide](docs/TIMELINE-TEMPLATES.md).
+- **Settings** shows provider status, database health, and backups.
+- **Release:** `scripts\build-release.ps1` makes the installer and the portable archive. See [Building a release](docs/BUILDING-A-RELEASE.md).
+
+Tests refuse to touch `%LOCALAPPDATA%\GeoChronicle`: under test, any database or media path inside it raises an error.

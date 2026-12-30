@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { Clip, MediaAsset, SourceMap, TimelineContent, Track } from "../../types/production";
-import { addChapter, addText, applyColorToAll, chaptersFromTimeline, closeGap, detachAudio, duplicateClip, editPoint, insertMapSequence, moveTrack, removeChapter, reorderClip, rippleRemove, splitClip, stepFrame, updateChapter } from "./editModel";
+import type { Clip, MediaAsset, SourceMap, TimelineContent, TimelineDefaults, Track } from "../../types/production";
+import { addChapter, addText, applyColorToAll, chaptersFromTimeline, closeGap, detachAudio, duplicateClip, editPoint, insertMapSequence, joinWithDefaults, moveTrack, removeChapter, reorderClip, rippleRemove, splitClip, stepFrame, updateChapter, withDefaults } from "./editModel";
 import { NEUTRAL } from "./effects";
-import { clipEnd, findClip, insertClips, makeClip, moveClip, removeClip, removeTrack, snap, snapMove, trackFor, trimEnd, trimStart, updateClip, updateTrack } from "./timelineModel";
+import { clipEnd, findClip, insertClips, makeClip, mapClip, moveClip, placeNarration, removeClip, removeTrack, snap, snapMove, trackFor, trimEnd, trimStart, updateClip, updateTrack } from "./timelineModel";
 
 const assets = new Map([[1, { id: 1, kind: "video", name: "v.mp4", duration_ms: 10_000, has_audio: true } as MediaAsset]]);
 const clip = (uid: string, start_ms: number, duration_ms: number, more: Partial<Clip> = {}) => makeClip({ kind: "geo_scene", geo_scene_id: 1, uid, label: uid, start_ms, duration_ms, ...more });
@@ -11,6 +11,32 @@ const track = (uid: string, kind: Track["kind"], clips: Clip[] = [], more: Parti
 const content = (...clips: Clip[]): TimelineContent => ({ name: "T", chapters: [], subtitle_style: { font_size: 48, color: "#ffffff", background: "outline", background_color: "#000000", position: "bottom" }, export_settings: { resolution: "720p", fps: 30, quality: "standard" }, tracks: [track("v1", "visual", clips), track("v2", "visual"), track("a1", "audio")] });
 const layout = (value: TimelineContent, index = 0) => value.tracks[index].clips.map(item => [item.uid, item.start_ms, clipEnd(item)]);
 const at = (value: TimelineContent, uid: string) => findClip(value, uid)!.clip;
+
+describe("moving maps", () => {
+  const map = { id: 21, name: "Route", storyboard_scene_id: null, markers: 0, routes: 1, regions: 0, places: [], camera_ms: 12_000 };
+  it("last as long as their camera, and keep their place in the move when cut", () => {
+    expect(mapClip(map).duration_ms).toBe(12_000); expect(mapClip({ ...map, camera_ms: 0 }).duration_ms).toBe(5000);
+    const base = content(clip("map", 0, 12_000)), { content: next, uid } = splitClip(base, "map", 5000, assets);
+    expect(at(next, uid)).toMatchObject({ start_ms: 5000, source_in_ms: 5000, duration_ms: 7000 }); expect(at(trimStart(base, "map", 2000, assets), "map")).toMatchObject({ start_ms: 2000, source_in_ms: 2000 });
+  });
+  it("get no extra zoom in a sequence", () => { const next = insertMapSequence(content(), [map, { ...map, id: 22, camera_ms: 0 }], { transition: "crossfade", labels: false, visualTrack: "v1" }); const [first, second] = next.tracks[0].clips; expect(first).toMatchObject({ duration_ms: 12_000, effects: { move_to: null } }); expect(second.effects.move_to).not.toBeNull(); });
+});
+
+describe("template defaults", () => {
+  const picture = new Map([[2, { id: 2, kind: "image", name: "p.png" } as MediaAsset]]), look = { ...NEUTRAL, look: "sepia" as const }, defaults = { text_styles: {}, transition: "crossfade", transition_ms: 800, picture_ms: 7000, look } as TimelineDefaults;
+  it("set the length, look, and transition of added pictures", () => {
+    const added = withDefaults([makeClip({ kind: "asset", asset_id: 2, uid: "new", label: "p", start_ms: 0, duration_ms: 5000 })], defaults, picture); expect(added[0]).toMatchObject({ duration_ms: 7000, effects: { look: "sepia" } });
+    const joined = joinWithDefaults(insertClips(content(clip("one", 0, 4000)), "v1", added, 4000), ["new"], defaults); expect(at(joined, "new")).toMatchObject({ crossfade_ms: 800, effects: { look: "sepia", transition: "crossfade" } });
+    expect(joinWithDefaults(insertClips(content(clip("one", 0, 3000)), "v1", added, 4000), ["new"], defaults).tracks[0].clips[1].crossfade_ms).toBe(0); expect(withDefaults(added, null, picture)).toBe(added);
+  });
+});
+
+describe("generated narration", () => {
+  const speech = { id: 8, kind: "audio", name: "speech.wav", duration_ms: 4200 } as MediaAsset, narration = (uid: string, start_ms: number, segment: number) => makeClip({ kind: "narration", narration_segment_id: segment, uid, label: uid, start_ms, duration_ms: 3000 });
+  const base = { ...content(), tracks: [track("n", "audio", [narration("a", 0, 31), narration("b", 4000, 32)], { role: "narration" })] };
+  it("fills its own clip without covering the next one", () => { const next = placeNarration(base, speech, 31, "x"); expect(at(next, "a")).toMatchObject({ asset_id: 8, duration_ms: 4000 }); expect(at(next, "b").asset_id).toBeNull(); expect(at(placeNarration(base, speech, 32, "x"), "b")).toMatchObject({ asset_id: 8, duration_ms: 4200 }); });
+  it("goes to the end of the narration track otherwise", () => { expect(layout(placeNarration(base, speech, null, "Voice"))[2].slice(1)).toEqual([7000, 11_200]); expect(placeNarration(content(), speech, null, "Voice").tracks.find(item => item.uid === "a1")!.clips).toHaveLength(1); });
+});
 
 describe("splitting", () => {
   it("keeps the source, transitions, and the following crossfade in step", () => {

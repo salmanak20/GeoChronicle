@@ -142,7 +142,7 @@ def provider_status(db: Session = Depends(get_session)) -> dict[str, Any]:
     import keyring
     def available(service: str) -> bool:
         try:
-            return bool(keyring.get_password("GeoChronicle", service))
+            return bool(keyring.get_password(settings.credential_service, service))
         except Exception:
             return False
     rows = _provider_rows(db)

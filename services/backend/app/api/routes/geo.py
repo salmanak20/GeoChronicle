@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.routes.health import authorize
 from app.db.session import get_session
 from app.models import (
+    CameraPreset,
     GeoLayer,
     GeoMarker,
     GeoPlace,
@@ -16,6 +17,7 @@ from app.models import (
     GeoScene,
 )
 from app.schemas.geo import (
+    Camera,
     GeoLayerCreate,
     GeoLayerReorder,
     GeoLayerUpdate,
@@ -29,7 +31,11 @@ from app.schemas.geo import (
     GeoRouteUpdate,
     GeoSceneCreate,
     GeoSceneUpdate,
+    PresetRequest,
+    SavedPresetApply,
+    SavedPresetCreate,
 )
+from app.services import camera, graphics
 from app.services.geo import (
     MAX_LAYERS_PER_SCENE,
     MAX_MARKERS_PER_SCENE,
@@ -42,6 +48,7 @@ from app.services.geo import (
     create_scene_with_defaults,
     duplicate_geo_scene,
     layer_out,
+    missing_error,
     marker_out,
     place_out,
     project_geo_context,
@@ -58,8 +65,10 @@ from app.services.geo import (
     route_out,
     scene_out,
     validate_feature_links,
+    validate_pictures,
     validate_storyboard_scene_link,
 )
+from app.services.render import output_size
 
 router = APIRouter(prefix="/geo", tags=["geographic visualization"], dependencies=[Depends(authorize)])
 
@@ -166,6 +175,7 @@ def list_scenes(project_id: int, db: Session = Depends(get_session)) -> list[dic
 
 @router.post("/projects/{project_id}/scenes", status_code=201)
 def create_scene(project_id: int, payload: GeoSceneCreate, db: Session = Depends(get_session)) -> dict:
+    validate_pictures(payload.overlays, project_id, db)
     return create_scene_with_defaults(project_id, payload.model_dump(), db)
 
 
@@ -184,6 +194,7 @@ def update_scene(
     scene = require_scene(scene_id, project_id, db)
     if "storyboard_scene_id" in payload.model_fields_set:
         validate_storyboard_scene_link(payload.storyboard_scene_id, project_id, db)
+    validate_pictures(payload.overlays, project_id, db)
     apply_patch(
         scene,
         payload,
@@ -203,6 +214,86 @@ def delete_scene(scene_id: int, project_id: int = Query(..., ge=1), db: Session 
     scene = require_scene(scene_id, project_id, db)
     db.delete(scene)
     db.commit()
+
+
+# ── Cameras ───────────────────────────────────────────────────────────────────
+
+MAX_SAVED_PRESETS = 200
+
+
+def _saved_out(row: CameraPreset) -> dict:
+    return {"id": row.id, "name": row.name, "camera": row.camera, "duration_ms": camera.duration_ms(row.camera)}
+
+
+def _require_saved(preset_id: int, db: Session) -> CameraPreset:
+    row = db.get(CameraPreset, preset_id)
+    if row is None:
+        raise missing_error("camera_preset")
+    return row
+
+
+@router.get("/camera/presets")
+def camera_presets(db: Session = Depends(get_session)) -> dict:
+    return {
+        "built_in": camera.PRESETS,
+        "saved": [_saved_out(row) for row in db.scalars(select(CameraPreset).order_by(CameraPreset.name)).all()],
+        "countries": sorted(graphics.countries()),
+    }
+
+
+@router.post("/camera/presets", status_code=201)
+def save_camera_preset(payload: SavedPresetCreate, db: Session = Depends(get_session)) -> dict:
+    """Keep a camera move for other maps. Saving under an existing name replaces that preset."""
+    row = db.scalar(select(CameraPreset).where(CameraPreset.name == payload.name))
+    if row is None:
+        if db.query(CameraPreset).count() >= MAX_SAVED_PRESETS:
+            raise HTTPException(422, {"code": "presets_limit", "message": f"At most {MAX_SAVED_PRESETS} camera presets can be saved"})
+        row = CameraPreset(name=payload.name)
+        db.add(row)
+    row.camera = payload.camera.model_dump()
+    db.commit()
+    return _saved_out(row)
+
+
+@router.delete("/camera/presets/{preset_id}", status_code=204)
+def delete_camera_preset(preset_id: int, db: Session = Depends(get_session)) -> None:
+    db.delete(_require_saved(preset_id, db))
+    db.commit()
+
+
+@router.post("/scenes/{scene_id}/camera/preset")
+def build_camera(scene_id: int, payload: PresetRequest, project_id: int = Query(..., ge=1), db: Session = Depends(get_session)) -> dict:
+    """Keyframes for a built-in preset, fitted to this map. Nothing is saved until the user saves the scene."""
+    scene = require_scene(scene_id, project_id, db, load_children=True)
+
+    def chosen_first(rows: list, wanted: int | None) -> list:
+        if wanted is not None and all(row.id != wanted for row in rows):
+            raise HTTPException(404, {"code": "feature_not_found", "message": "The chosen item is not on this map"})
+        return sorted(rows, key=lambda row: row.id != wanted) if wanted else rows
+
+    country = None
+    if payload.country:
+        country = graphics.countries().get(payload.country)
+        if country is None:
+            raise missing_error("country")
+    try:
+        keyframes = camera.build_preset(
+            payload.preset, frame=output_size(require_project(project_id, db).aspect_ratio, 1080), duration=payload.duration_ms, country=country,
+            regions=[points for region in chosen_first([row for row in scene.regions if row.visible], payload.region_id) if (points := graphics.region_points(region.geojson))],
+            routes=[[camera.unit(point[0], point[1]) for point in route.points] for route in chosen_first(list(scene.routes), payload.route_id)],
+            markers=[camera.unit(marker.longitude, marker.latitude) for marker in chosen_first([row for row in scene.markers if row.visible], payload.marker_id)],
+        )
+    except camera.PresetError as exc:
+        raise HTTPException(422, {"code": "preset_not_possible", "message": str(exc)}) from exc
+    return Camera(keyframes=keyframes).model_dump()
+
+
+@router.post("/scenes/{scene_id}/camera/saved/{preset_id}")
+def apply_saved_camera(scene_id: int, preset_id: int, payload: SavedPresetApply, project_id: int = Query(..., ge=1), db: Session = Depends(get_session)) -> dict:
+    scene, keyframes = require_scene(scene_id, project_id, db), _require_saved(preset_id, db).camera["keyframes"]
+    if payload.recentre:
+        keyframes = camera.recentre(keyframes, scene.center_lat, scene.center_lon)
+    return Camera(keyframes=keyframes).model_dump()
 
 
 # ── Markers ───────────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 # Development Guidelines
 
-These rules apply to the implemented Phase 1–4 foundation and later phases. The current repository includes the Tauri UI, local FastAPI lifecycle management, SQLite persistence, project management, and research/content workflows.
+These rules apply to all phases.
 
 ## Coding standards
 
@@ -28,7 +28,7 @@ These rules apply to the implemented Phase 1–4 foundation and later phases. Th
 - Keep backend authentication tokens in Rust and the child process environment. Do not pass them to React, include them in status/error payloads, or log them.
 - On desktop exit, request token-authenticated shutdown, wait a bounded interval for the exact owned child, then force-terminate and reap only that child. Make shutdown idempotent.
 - Model startup, readiness, shutdown, crash, error, and retry transitions explicitly. UI status must come from Tauri IPC and contain safe messages only.
-- Run Alembic migrations at backend startup. Tests must use isolated temporary databases, set through `GEOCHRONICLE_DATABASE_URL` for any test that starts the real backend, because startup migrates whatever database it opens. They should include real process integration where the lifecycle crosses process boundaries.
+- Run Alembic migrations at backend startup. Tests must use temporary data folders. A test that starts the real backend sets `GEOCHRONICLE_DATA_DIR` or `GEOCHRONICLE_DATABASE_URL`, and `GEOCHRONICLE_TEST_MODE=1`, which makes the backend refuse the real application folder. Never weaken that guard. They should include real process integration where the lifecycle crosses process boundaries.
 - Never edit persisted schema outside an Alembic migration. Preserve existing Phase 2 rows and verify both migration directions on disposable test databases.
 - Route project API calls through typed Tauri IPC; React must never receive the backend token or choose an arbitrary backend URL.
 - Do not claim test coverage for untested paths.
@@ -71,6 +71,18 @@ These rules apply to the implemented Phase 1–4 foundation and later phases. Th
 - Bind the future backend to loopback only, authenticate its local client, validate origins, and expose no unnecessary local/network service.
 - Keep Tauri filesystem and shell capabilities limited to the paths and operations required by the feature.
 - Handle errors explicitly; return safe actionable messages to the user and preserve detailed structured diagnostics without secrets.
+
+### AI generation, cameras, templates, and packaging (Phase 8)
+
+- Add only endpoints and options that the provider's current reference documents, and record the page and date in `docs/ai-provider-integration.md`. Declare capabilities in the `Model` entry; do not special-case them in the interface.
+- Send a request that may cost money once. Never retry it automatically.
+- Say "tested" of a provider only after a real request. A passing mock test is not one.
+- Change a camera formula in `services/camera.py`, `camera.ts`, and `packages/contracts/map-camera.json` together.
+- Templates never refer to media files, and every built-in template must pass the same checks as an imported one.
+- In Rust, wrap blocking HTTP calls made inside a command in `blocking()`. Without it, the async runtime panics.
+- Installed copies use only files beside the program. Do not fall back to `PATH`, a system Python, or the repository.
+- Never install into, or delete, `%LOCALAPPDATA%\GeoChronicle`.
+- When Python packages change, update `requirements-release.txt` as well, and run `tests/release/acceptance.py` on the packaged copy.
 
 ## Git workflow
 

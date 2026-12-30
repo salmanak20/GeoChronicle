@@ -1,21 +1,23 @@
 mod production;
+mod runtime;
+mod studio;
 
 use rand::RngCore;
+use runtime::{LockError, Runtime};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{DeserializeOwned, Visitor},
 };
 use std::{
-    fs::{self, OpenOptions},
     net::TcpListener,
-    path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, RunEvent};
 
-const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// The first start after installing is slow: Windows scans every program file.
+const START_TIMEOUT: Duration = Duration::from_secs(120);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_START_ATTEMPTS: usize = 4;
 
@@ -181,19 +183,13 @@ struct Inner {
 #[derive(Clone)]
 struct BackendManager {
     inner: std::sync::Arc<Mutex<Inner>>,
-    python: PathBuf,
-    backend_dir: PathBuf,
+    runtime: std::sync::Arc<Runtime>,
+    /// Shared by all requests, so that connections are reused.
+    http: reqwest::blocking::Client,
 }
 
 impl BackendManager {
-    fn new() -> Self {
-        let backend_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("services")
-            .join("backend");
-        let python = backend_dir.join(".venv").join("Scripts").join("python.exe");
+    fn new(runtime: Runtime) -> Self {
         Self {
             inner: std::sync::Arc::new(Mutex::new(Inner {
                 state: LifecycleState::Stopped,
@@ -201,8 +197,12 @@ impl BackendManager {
                 error: None,
                 database_ready: false,
             })),
-            python,
-            backend_dir,
+            runtime: std::sync::Arc::new(runtime),
+            // Only the loopback address is ever contacted, so a system proxy must not get in between.
+            http: reqwest::blocking::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap_or_default(),
         }
     }
 
@@ -211,89 +211,111 @@ impl BackendManager {
         if !begin_start(&mut inner)? {
             return Ok(());
         }
-        if !self.python.exists() {
-            return fail(&mut inner, "Python backend environment is missing".into());
+        if let Some(problem) = self.runtime.problem() {
+            self.runtime.log(problem);
+            return fail(&mut inner, problem.into());
         }
-
-        let mut last_error = "Backend failed to start".to_string();
-        let log_path = backend_log_path();
-        if let Some(parent) = log_path.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                return fail(&mut inner, "Unable to prepare backend log".into());
-            }
-        }
-        let log_file = match OpenOptions::new().create(true).append(true).open(&log_path) {
-            Ok(file) => file,
-            Err(_) => return fail(&mut inner, "Unable to open backend log".into()),
-        };
+        let mut last_error = "The backend could not be started".to_string();
         for _ in 0..MAX_START_ATTEMPTS {
-            let port = match select_port() {
-                Ok(port) => port,
-                Err(error) => {
-                    last_error = error;
-                    continue;
-                }
-            };
-            let token = new_token();
-            let stdout = match log_file.try_clone() {
-                Ok(file) => Stdio::from(file),
-                Err(_) => return fail(&mut inner, "Unable to open backend log".into()),
-            };
-            let stderr = match log_file.try_clone() {
-                Ok(file) => Stdio::from(file),
-                Err(_) => return fail(&mut inner, "Unable to open backend log".into()),
-            };
-            let child = match Command::new(&self.python)
-                .arg("run.py")
-                .current_dir(&self.backend_dir)
-                .env("GEOCHRONICLE_AUTH_TOKEN", &token)
-                .env("GEOCHRONICLE_PORT", port.to_string())
-                .stdin(Stdio::null())
-                .stdout(stdout)
-                .stderr(stderr)
-                .spawn()
-            {
-                Ok(child) => child,
-                Err(_) => {
-                    last_error = "Unable to launch the Python backend".into();
+            match self.launch(&mut inner) {
+                Ok(()) => return Ok(()),
+                Err(StartFailure::Retry(message)) => last_error = message,
+                Err(StartFailure::Final(message)) => {
+                    last_error = message;
                     break;
                 }
-            };
-            inner.process = Some(OwnedProcess { child, token, port });
-            let startup_started = Instant::now();
-            let mut collision_or_exit = false;
-            while !startup_timed_out(startup_started, START_TIMEOUT) {
-                let ready = inner
-                    .process
-                    .as_ref()
-                    .is_some_and(|p| health_request(p, "/api/v1/health/ready").is_ok());
-                if ready {
-                    inner.state = LifecycleState::Ready;
-                    inner.database_ready = true;
-                    return Ok(());
-                }
-                let exited = inner
-                    .process
-                    .as_mut()
-                    .and_then(|p| p.child.try_wait().ok().flatten())
-                    .is_some();
-                if exited {
-                    collision_or_exit = port_collision_detected(true, false);
-                    last_error =
-                        "Backend exited before readiness; see the local backend log for details"
-                            .into();
-                    reap_owned(&mut inner.process, false);
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            if !collision_or_exit {
-                last_error = "Backend startup timed out".into();
-                reap_owned(&mut inner.process, true);
-                break;
             }
         }
+        self.runtime.log(&last_error);
         fail(&mut inner, last_error)
+    }
+
+    fn launch(&self, inner: &mut Inner) -> Result<(), StartFailure> {
+        let log = || {
+            self.runtime.open_log().map(Stdio::from).map_err(|_| {
+                StartFailure::Final("The log file in the data folder cannot be written".into())
+            })
+        };
+        let port = select_port().map_err(StartFailure::Retry)?;
+        let token = new_token();
+        let child = self
+            .runtime
+            .command()
+            .env("GEOCHRONICLE_AUTH_TOKEN", &token)
+            .env("GEOCHRONICLE_PORT", port.to_string())
+            .stdin(Stdio::null())
+            .stdout(log()?)
+            .stderr(log()?)
+            .spawn()
+            .map_err(|_| {
+                StartFailure::Final(
+                    "The backend program could not be started. Security software may be blocking it.".into(),
+                )
+            })?;
+        if !runtime::end_with_this_process(&child) {
+            self.runtime
+                .log("The backend could not be tied to the desktop process");
+        }
+        inner.process = Some(OwnedProcess { child, token, port });
+        let started = Instant::now();
+        while !startup_timed_out(started, START_TIMEOUT) {
+            let ready = inner
+                .process
+                .as_ref()
+                .is_some_and(|p| self.health_request(p).is_ok());
+            if ready {
+                inner.state = LifecycleState::Ready;
+                inner.database_ready = true;
+                return Ok(());
+            }
+            let exited = inner
+                .process
+                .as_mut()
+                .and_then(|p| p.child.try_wait().ok().flatten());
+            if let Some(status) = exited {
+                reap_owned(&mut inner.process, false);
+                return Err(start_failure(status.code()));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        reap_owned(&mut inner.process, true);
+        Err(StartFailure::Final(
+            "The backend took too long to start".into(),
+        ))
+    }
+
+    fn health_request(&self, process: &OwnedProcess) -> Result<Health, String> {
+        self.health_at(process.port, &process.token)
+    }
+
+    fn health_at(&self, port: u16, token: &str) -> Result<Health, String> {
+        let request = self
+            .http
+            .get(format!("http://127.0.0.1:{port}/api/v1/health/ready"))
+            .timeout(Duration::from_millis(700))
+            .header("X-Geo-Token", token);
+        blocking(|| {
+            request
+                .send()
+                .map_err(|_| "Backend unavailable".to_string())?
+                .error_for_status()
+                .map_err(|_| "Backend returned an error".to_string())?
+                .json()
+                .map_err(|_| "Invalid backend response".to_string())
+        })
+    }
+
+    /// Stops the backend, puts the backup in place, and starts again, whatever the outcome.
+    fn restore_backup(&self, name: &str) -> Result<(), String> {
+        blocking(|| {
+            self.stop();
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |time| time.as_millis());
+            let restored = self.runtime.restore(name, stamp);
+            let started = self.start();
+            restored.and(started)
+        })
     }
 
     fn status(&self) -> BackendStatus {
@@ -318,7 +340,7 @@ impl BackendManager {
             let healthy = inner
                 .process
                 .as_ref()
-                .is_some_and(|p| health_request(p, "/api/v1/health/ready").is_ok());
+                .is_some_and(|p| self.health_request(p).is_ok());
             if !healthy {
                 let exited = inner
                     .process
@@ -374,32 +396,28 @@ impl BackendManager {
         body: Option<serde_json::Value>,
     ) -> Result<T, String> {
         let (port, token) = self.endpoint()?;
-        let client = reqwest::blocking::Client::builder()
-            .timeout(timeout)
-            .build()
-            .map_err(|_| "Backend HTTP client unavailable".to_string())?;
-        let mut request = client
+        let mut request = self
+            .http
             .request(method, format!("http://127.0.0.1:{port}{path}"))
+            .timeout(timeout)
             .header("X-Geo-Token", token)
             .query(query);
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request
-            .send()
-            .map_err(|_| "Backend request failed; check its connection".to_string())?;
-        let status = response.status();
-        if !status.is_success() {
-            let details = response.json::<serde_json::Value>().unwrap_or_default();
-            return Err(backend_error_message(status.as_u16(), &details));
-        }
-        if status == reqwest::StatusCode::NO_CONTENT {
-            return serde_json::from_value(serde_json::Value::Null)
-                .map_err(|_| "Backend returned an unexpected empty response".into());
-        }
-        response
-            .json::<T>()
-            .map_err(|_| "Backend returned an invalid response".into())
+        blocking(|| read_reply(request))
+    }
+
+    fn request_shutdown(&self, process: &OwnedProcess) {
+        let _ = self
+            .http
+            .post(format!(
+                "http://127.0.0.1:{}/api/v1/internal/shutdown",
+                process.port
+            ))
+            .timeout(Duration::from_secs(2))
+            .header("X-Geo-Token", &process.token)
+            .send();
     }
 
     fn stop(&self) {
@@ -412,7 +430,7 @@ impl BackendManager {
         inner.state = LifecycleState::Stopping;
         inner.database_ready = false;
         if let Some(mut owned) = inner.process.take() {
-            graceful_shutdown_request(owned.port, &owned.token);
+            self.request_shutdown(&owned);
             let until = Instant::now() + STOP_TIMEOUT;
             loop {
                 match owned.child.try_wait() {
@@ -434,13 +452,45 @@ impl BackendManager {
     }
 }
 
-fn backend_log_path() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("GeoChronicle")
-        .join("logs")
-        .join("backend.log")
+fn read_reply<T: DeserializeOwned>(
+    request: reqwest::blocking::RequestBuilder,
+) -> Result<T, String> {
+    let response = request
+        .send()
+        .map_err(|_| "Backend request failed; check its connection".to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        let details = response.json::<serde_json::Value>().unwrap_or_default();
+        return Err(backend_error_message(status.as_u16(), &details));
+    }
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return serde_json::from_value(serde_json::Value::Null)
+            .map_err(|_| "Backend returned an unexpected empty response".into());
+    }
+    response
+        .json::<T>()
+        .map_err(|_| "Backend returned an invalid response".into())
+}
+
+/// Commands run on the async runtime. This tells it that the thread will wait, so that others carry on.
+fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    tokio::task::block_in_place(work)
+}
+
+enum StartFailure {
+    /// Another program may have taken the port in the meantime.
+    Retry(String),
+    Final(String),
+}
+
+/// The exit codes are defined in the backend's `run.py`.
+fn start_failure(code: Option<i32>) -> StartFailure {
+    match code {
+        Some(21) => StartFailure::Final("Your project database is damaged. It was not changed. Restore a backup to continue.".into()),
+        Some(22) => StartFailure::Final("Your projects were last used with a newer version of GeoChronicle. Install that version to open them.".into()),
+        Some(23) => StartFailure::Retry("The backend could not start. The log in the data folder has the details.".into()),
+        _ => StartFailure::Final("The backend stopped while starting. The log in the data folder has the details.".into()),
+    }
 }
 
 fn backend_error_message(status: u16, details: &serde_json::Value) -> String {
@@ -527,10 +577,6 @@ fn invalidate_token(token: &mut String) {
     token.clear();
 }
 
-fn port_collision_detected(child_exited: bool, authenticated_ready: bool) -> bool {
-    child_exited && !authenticated_ready
-}
-
 fn shutdown_finished(state: LifecycleState) -> bool {
     state == LifecycleState::Stopped
 }
@@ -548,47 +594,24 @@ fn startup_timed_out(started: Instant, timeout: Duration) -> bool {
     started.elapsed() >= timeout
 }
 
-fn graceful_shutdown_request(port: u16, token: &str) {
-    let url = format!("http://127.0.0.1:{port}/api/v1/internal/shutdown");
-    let _ = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .and_then(|client| client.post(url).header("X-Geo-Token", token).send());
-}
-
 fn new_token() -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn health_request(process: &OwnedProcess, path: &str) -> Result<Health, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(700))
-        .build()
-        .map_err(|_| "HTTP client unavailable".to_string())?
-        .get(format!("http://127.0.0.1:{}{}", process.port, path))
-        .header("X-Geo-Token", &process.token)
-        .send()
-        .map_err(|_| "Backend unavailable".to_string())?
-        .error_for_status()
-        .map_err(|_| "Backend returned an error".to_string())?
-        .json()
-        .map_err(|_| "Invalid backend response".to_string())
-}
-
-#[tauri::command]
+#[tauri::command(async)]
 fn backend_status(manager: tauri::State<BackendManager>) -> BackendStatus {
     manager.status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn retry_backend(manager: tauri::State<BackendManager>) -> Result<BackendStatus, String> {
-    manager.start()?;
+    blocking(|| manager.start())?;
     Ok(manager.status())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_project(
     manager: tauri::State<BackendManager>,
     payload: ProjectInput,
@@ -597,7 +620,7 @@ fn create_project(
     manager.api_request(reqwest::Method::POST, "/api/v1/projects", &[], Some(body))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_projects(
     manager: tauri::State<BackendManager>,
     page: u32,
@@ -629,7 +652,7 @@ fn list_projects(
     manager.api_request(reqwest::Method::GET, "/api/v1/projects", &query, None)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_project(manager: tauri::State<BackendManager>, project_id: i64) -> Result<Project, String> {
     manager.api_request(
         reqwest::Method::GET,
@@ -639,7 +662,7 @@ fn get_project(manager: tauri::State<BackendManager>, project_id: i64) -> Result
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_project(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -654,7 +677,7 @@ fn update_project(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_project(manager: tauri::State<BackendManager>, project_id: i64) -> Result<(), String> {
     manager.api_request(
         reqwest::Method::DELETE,
@@ -664,7 +687,7 @@ fn delete_project(manager: tauri::State<BackendManager>, project_id: i64) -> Res
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn project_stats(manager: tauri::State<BackendManager>) -> Result<ProjectStats, String> {
     manager.api_request(reqwest::Method::GET, "/api/v1/projects/stats", &[], None)
 }
@@ -716,6 +739,10 @@ struct GeoSceneInput {
     pitch: f64,
     aspect_ratio: String,
     storyboard_scene_id: Option<i64>,
+    #[serde(default)]
+    camera: Option<serde_json::Value>,
+    #[serde(default)]
+    overlays: Vec<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -738,6 +765,11 @@ struct GeoSceneUpdate {
     aspect_ratio: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     storyboard_scene_id: Option<i64>,
+    /// Null removes the camera move; leaving it out keeps it.
+    #[serde(default, skip_serializing_if = "PatchValue::is_missing")]
+    camera: PatchValue<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlays: Option<Vec<serde_json::Value>>,
 }
 
 // ── Marker inputs ─────────────────────────────────────────────────────────────
@@ -866,7 +898,7 @@ fn valid_zoom(zoom: f64) -> bool {
 
 // ── Place commands ────────────────────────────────────────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_geo_places(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -879,7 +911,7 @@ fn list_geo_places(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_geo_place(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -897,7 +929,7 @@ fn create_geo_place(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_geo_place(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -923,7 +955,7 @@ fn update_geo_place(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_geo_place(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -939,7 +971,7 @@ fn delete_geo_place(
 
 // ── Scene commands ────────────────────────────────────────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_geo_scenes(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -952,7 +984,7 @@ fn list_geo_scenes(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_geo_scene(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -973,20 +1005,21 @@ fn create_geo_scene(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_geo_scene(
     manager: tauri::State<BackendManager>,
+    project_id: i64,
     scene_id: i64,
 ) -> Result<GeoResponse, String> {
     manager.api_request(
         reqwest::Method::GET,
         &format!("/api/v1/geo/scenes/{scene_id}"),
-        &[],
+        &[("project_id".into(), project_id.to_string())],
         None,
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_geo_scene(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1017,7 +1050,7 @@ fn update_geo_scene(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_geo_storyboard_scene(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1032,20 +1065,21 @@ fn set_geo_storyboard_scene(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn duplicate_geo_scene(
     manager: tauri::State<BackendManager>,
+    project_id: i64,
     scene_id: i64,
 ) -> Result<GeoResponse, String> {
     manager.api_request(
         reqwest::Method::POST,
         &format!("/api/v1/geo/scenes/{scene_id}/duplicate"),
-        &[],
+        &[("project_id".into(), project_id.to_string())],
         Some(serde_json::json!({})),
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_geo_scene(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1061,7 +1095,7 @@ fn delete_geo_scene(
 
 // ── Marker commands ───────────────────────────────────────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_geo_marker(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1083,7 +1117,7 @@ fn create_geo_marker(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_geo_marker(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1109,7 +1143,7 @@ fn update_geo_marker(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_geo_marker(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1125,7 +1159,7 @@ fn delete_geo_marker(
 
 // ── Route commands ────────────────────────────────────────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_geo_route(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1147,7 +1181,7 @@ fn create_geo_route(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_geo_route(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1168,7 +1202,7 @@ fn update_geo_route(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_geo_route(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1184,7 +1218,7 @@ fn delete_geo_route(
 
 // ── Layer commands ────────────────────────────────────────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_geo_region(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1199,7 +1233,7 @@ fn create_geo_region(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_geo_region(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1214,7 +1248,7 @@ fn update_geo_region(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_geo_region(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1228,7 +1262,7 @@ fn delete_geo_region(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reorder_geo_layers(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1243,7 +1277,7 @@ fn reorder_geo_layers(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_geo_context(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1256,7 +1290,7 @@ fn get_geo_context(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_geo_layer(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1275,7 +1309,7 @@ fn create_geo_layer(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_geo_layer(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1291,7 +1325,7 @@ fn update_geo_layer(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_geo_layer(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1320,12 +1354,12 @@ struct SceneUpdateInput {
     transition_suggestion: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn provider_status(manager: tauri::State<BackendManager>) -> Result<ContentResponse, String> {
     manager.api_request(reqwest::Method::GET, "/api/v1/providers", &[], None)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_provider_configuration(
     manager: tauri::State<BackendManager>,
     search_provider: Option<String>,
@@ -1354,7 +1388,7 @@ fn save_provider_configuration(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn start_research(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1376,7 +1410,7 @@ fn start_research(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn research_status(
     manager: tauri::State<BackendManager>,
     session_id: i64,
@@ -1389,7 +1423,7 @@ fn research_status(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn project_research_sessions(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1402,7 +1436,7 @@ fn project_research_sessions(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn research_sources(
     manager: tauri::State<BackendManager>,
     session_id: i64,
@@ -1421,7 +1455,7 @@ fn research_sources(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn source_detail(
     manager: tauri::State<BackendManager>,
     source_id: i64,
@@ -1434,7 +1468,7 @@ fn source_detail(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn research_claims(
     manager: tauri::State<BackendManager>,
     session_id: i64,
@@ -1447,7 +1481,7 @@ fn research_claims(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn review_claim(
     manager: tauri::State<BackendManager>,
     claim_id: i64,
@@ -1463,7 +1497,7 @@ fn review_claim(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn fact_check_claim(
     manager: tauri::State<BackendManager>,
     claim_id: i64,
@@ -1476,7 +1510,7 @@ fn fact_check_claim(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn fact_check_results(
     manager: tauri::State<BackendManager>,
     claim_id: i64,
@@ -1489,7 +1523,7 @@ fn fact_check_results(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn generate_script(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1506,7 +1540,7 @@ fn generate_script(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn project_scripts(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1519,7 +1553,7 @@ fn project_scripts(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_script(
     manager: tauri::State<BackendManager>,
     script_id: i64,
@@ -1545,7 +1579,7 @@ fn valid_section_key(key: &str) -> bool {
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_script_section(
     manager: tauri::State<BackendManager>,
     script_id: i64,
@@ -1565,7 +1599,7 @@ fn update_script_section(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_script_section_approval(
     manager: tauri::State<BackendManager>,
     script_id: i64,
@@ -1584,7 +1618,7 @@ fn set_script_section_approval(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn regenerate_script_section(
     manager: tauri::State<BackendManager>,
     script_id: i64,
@@ -1601,7 +1635,7 @@ fn regenerate_script_section(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn script_versions(
     manager: tauri::State<BackendManager>,
     script_id: i64,
@@ -1614,7 +1648,7 @@ fn script_versions(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn generate_storyboard(
     manager: tauri::State<BackendManager>,
     script_id: i64,
@@ -1627,7 +1661,7 @@ fn generate_storyboard(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn script_storyboards(
     manager: tauri::State<BackendManager>,
     script_id: i64,
@@ -1660,7 +1694,7 @@ fn storyboard_scene_error(title: &str, narration: &str, description: &str) -> Op
     None
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_manual_storyboard(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1681,7 +1715,7 @@ fn create_manual_storyboard(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_storyboard(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1700,7 +1734,7 @@ fn update_storyboard(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_storyboard_scene(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1720,7 +1754,7 @@ fn create_storyboard_scene(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_storyboard_scene(
     manager: tauri::State<BackendManager>,
     project_id: i64,
@@ -1744,7 +1778,7 @@ fn update_storyboard_scene(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn prepare_narration(
     manager: tauri::State<BackendManager>,
     storyboard_id: i64,
@@ -1761,7 +1795,7 @@ fn prepare_narration(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn storyboard_narration(
     manager: tauri::State<BackendManager>,
     storyboard_id: i64,
@@ -1774,7 +1808,7 @@ fn storyboard_narration(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_narration_segment(
     manager: tauri::State<BackendManager>,
     segment_id: i64,
@@ -1793,9 +1827,44 @@ fn update_narration_segment(
     )
 }
 
+/// The window may not exist yet, so problems at this point are shown in a plain message box.
+fn explain(message: &str) {
+    rfd::MessageDialog::new()
+        .set_title("GeoChronicle")
+        .set_level(rfd::MessageLevel::Warning)
+        .set_description(message)
+        .show();
+}
+
 pub fn run() {
-    tauri::Builder::default()
-        .manage(BackendManager::new())
+    let runtime = Runtime::locate();
+    let _held = match runtime::lock_data(&runtime.data_dir) {
+        Ok(lock) => lock,
+        Err(LockError::InUse) => return runtime::show_running_window(),
+        Err(LockError::Unusable) => {
+            return explain(&format!(
+                "GeoChronicle cannot write to its data folder:\n{}\n\nCheck the permissions and the free space on this drive.",
+                runtime.data_dir.display()
+            ));
+        }
+    };
+    let in_own_folder = runtime.portable || std::env::var_os("GEOCHRONICLE_DATA_DIR").is_some();
+    if in_own_folder {
+        // SAFETY: no other thread has been started yet.
+        unsafe {
+            std::env::set_var(
+                "WEBVIEW2_USER_DATA_FOLDER",
+                runtime.data_dir.join("webview"),
+            );
+        }
+    }
+    let crash_log = runtime.clone();
+    std::panic::set_hook(Box::new(move |details| {
+        crash_log.log(&format!("The desktop app crashed: {details}"));
+    }));
+    let failure_log = runtime.clone();
+    let built = tauri::Builder::default()
+        .manage(BackendManager::new(runtime))
         .register_asynchronous_uri_scheme_protocol("gcmedia", |context, request, responder| {
             let manager = context
                 .app_handle()
@@ -1885,7 +1954,42 @@ pub fn run() {
             production::cancel_production_render,
             production::delete_production_render,
             production::reveal_production_render,
-            production::export_production_render
+            production::export_production_render,
+            studio::ai_providers,
+            studio::set_ai_provider_enabled,
+            studio::check_ai_provider,
+            studio::ai_voices,
+            studio::set_ai_default,
+            studio::save_ai_credential,
+            studio::delete_ai_credential,
+            studio::list_generations,
+            studio::create_generation,
+            studio::cancel_generation,
+            studio::retry_generation,
+            studio::delete_generation,
+            studio::import_generated_file,
+            studio::export_generated_file,
+            studio::list_camera_presets,
+            studio::save_camera_preset,
+            studio::delete_camera_preset,
+            studio::build_camera,
+            studio::build_saved_camera,
+            studio::list_templates,
+            studio::get_template,
+            studio::update_template,
+            studio::delete_template,
+            studio::duplicate_template,
+            studio::create_project_from_template,
+            studio::add_timeline_from_template,
+            studio::save_timeline_as_template,
+            studio::import_template,
+            studio::export_template,
+            studio::app_info,
+            studio::database_status,
+            studio::create_backup,
+            studio::list_backups,
+            studio::restore_backup,
+            studio::open_folder
         ])
         .setup(|app| {
             let manager = app.state::<BackendManager>();
@@ -1895,15 +1999,22 @@ pub fn run() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("tauri init")
-        .run(|app, event| {
-            if matches!(event, RunEvent::Exit) {
-                if let Some(manager) = app.try_state::<BackendManager>() {
-                    manager.stop();
-                }
+        .build(tauri::generate_context!());
+    match built {
+        Ok(app) => app.run(|app, event| {
+            if matches!(event, RunEvent::Exit)
+                && let Some(manager) = app.try_state::<BackendManager>()
+            {
+                manager.stop();
             }
-        });
+        }),
+        Err(error) => {
+            failure_log.log(&format!("The window could not be created: {error}"));
+            explain(
+                "GeoChronicle could not open its window. Microsoft Edge WebView2 may be missing or damaged; install it from Microsoft, then start GeoChronicle again.",
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1952,7 +2063,7 @@ mod tests {
     }
     #[test]
     fn initial_state_is_stopped_without_child() {
-        let manager = BackendManager::new();
+        let manager = BackendManager::new(Runtime::locate());
         let status = manager.status();
         assert_eq!(status.state, LifecycleState::Stopped);
         assert!(!status.database_ready);
@@ -2033,10 +2144,14 @@ mod tests {
         assert_eq!(error, "allocation unavailable");
     }
     #[test]
-    fn collision_requires_child_exit_and_no_authenticated_readiness() {
-        assert!(port_collision_detected(true, false));
-        assert!(!port_collision_detected(false, false));
-        assert!(!port_collision_detected(true, true));
+    fn only_a_failure_that_may_pass_is_retried() {
+        let is_final = |code| matches!(start_failure(code), StartFailure::Final(_));
+        assert!(is_final(Some(21)) && is_final(Some(22)) && is_final(Some(1)) && is_final(None));
+        assert!(!is_final(Some(23)));
+        let StartFailure::Final(message) = start_failure(Some(21)) else {
+            unreachable!()
+        };
+        assert!(message.contains("backup"));
     }
     #[test]
     fn crash_detection_clears_readiness_and_sets_error() {
@@ -2071,15 +2186,32 @@ mod tests {
         assert!(token.is_empty());
     }
     #[test]
+    fn the_health_check_can_run_inside_a_command() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let runtime = tokio::runtime::Builder::new_multi_thread().build().unwrap();
+        let manager = BackendManager::new(Runtime::locate());
+        let checked = runtime.block_on(async {
+            tokio::spawn(async move {
+                let failed = manager.health_at(port, "token").is_err();
+                blocking(|| drop(manager));
+                failed
+            })
+            .await
+        });
+        assert!(checked.unwrap());
+    }
+    #[test]
     fn shutdown_is_idempotent_when_already_stopped() {
-        let manager = BackendManager::new();
+        let manager = BackendManager::new(Runtime::locate());
         manager.stop();
         manager.stop();
         assert!(shutdown_finished(manager.status().state));
     }
     #[test]
     fn owned_child_can_be_force_terminated_and_reaped() {
-        let mut child = Command::new("cmd.exe")
+        let mut child = std::process::Command::new("cmd.exe")
             .args(["/C", "ping -n 30 127.0.0.1 > nul"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -2143,7 +2275,7 @@ mod tests {
     }
     #[test]
     fn typed_project_request_reports_disconnected_backend() {
-        let manager = BackendManager::new();
+        let manager = BackendManager::new(Runtime::locate());
         let result: Result<ProjectPage, String> =
             manager.api_request(reqwest::Method::GET, "/api/v1/projects", &[], None);
         assert_eq!(result.unwrap_err(), "Backend is disconnected");
@@ -2207,11 +2339,31 @@ mod tests {
             pitch: 0.0,
             aspect_ratio: "16:9".into(),
             storyboard_scene_id: Some(3),
+            camera: None,
+            overlays: Vec::new(),
         };
         let value = serde_json::to_value(scene).unwrap();
         assert_eq!(value["name"], "Opening shot");
         assert_eq!(value["aspect_ratio"], "16:9");
         assert_eq!(value["storyboard_scene_id"], 3);
+    }
+
+    #[test]
+    fn a_camera_is_kept_replaced_or_removed_by_a_scene_update() {
+        let body = |payload: serde_json::Value| {
+            serde_json::to_value(serde_json::from_value::<GeoSceneUpdate>(payload).unwrap())
+                .unwrap()
+        };
+        let camera = serde_json::json!({"camera": {"keyframes": [{"time_ms": 0}]}});
+        assert_eq!(body(camera.clone()), camera);
+        assert_eq!(
+            body(serde_json::json!({"camera": null})),
+            serde_json::json!({"camera": null})
+        );
+        assert_eq!(
+            body(serde_json::json!({"name": "A"})),
+            serde_json::json!({"name": "A"})
+        );
     }
 
     #[test]
@@ -2251,7 +2403,7 @@ mod tests {
 
     #[test]
     fn geo_commands_report_disconnected_backend() {
-        let manager = BackendManager::new();
+        let manager = BackendManager::new(Runtime::locate());
         let result: Result<GeoResponse, String> = manager.api_request(
             reqwest::Method::GET,
             "/api/v1/geo/projects/1/scenes",

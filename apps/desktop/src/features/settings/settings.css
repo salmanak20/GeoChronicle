@@ -1,0 +1,22 @@
+.settings-status .form-field input, .settings-status .form-field select { width: 100%; }
+.provider-card { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }
+.provider-title { display: flex; align-items: center; justify-content: space-between; }
+.provider-title > div { display: grid; gap: 3px; }
+.provider-title small, .model-list small { color: var(--muted); }
+.provider-state { padding: 3px 9px; border: 1px solid var(--line); border-radius: 20px; color: var(--muted); font-size: 11px; }
+.provider-state.ready { border-color: var(--good); color: var(--good); }
+.provider-state.key_rejected, .provider-state.unavailable { border-color: var(--danger); color: var(--danger); }
+.key-form { display: flex; align-items: center; gap: 8px; }
+.key-form input { flex: 1; min-width: 0; height: 36px; padding: 0 10px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--field); color: var(--text); font: inherit; }
+.provider-actions { display: flex; align-items: center; gap: 16px; }
+.provider-card summary { cursor: pointer; color: var(--muted); font-size: 11.5px; }
+.model-list { display: grid; gap: 6px; margin: 10px 0 0; padding-left: 18px; line-height: 1.5; }
+.provider-defaults { padding-top: 14px; border-top: 1px solid var(--line); }
+.provider-defaults h3 { margin: 0; font: 600 13px var(--display); }
+.provider-defaults .settings-note { margin: 4px 0 10px; }
+.provider-defaults .field-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.backup-list { display: grid; margin: 12px 0 0; padding: 0; list-style: none; }
+.backup-list li { display: flex; align-items: center; justify-content: space-between; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+.backup-list li:last-child { border-bottom: 0; }
+.backup-list span { display: grid; gap: 3px; }
+.backup-list small { color: var(--muted); }
