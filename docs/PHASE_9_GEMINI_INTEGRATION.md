@@ -148,5 +148,5 @@ The full set of checks is in the [README](../README.md#checks).
 - Saved keys stay where they are, under the same names.
 - A saved choice of text or search provider is kept. Gemini is the default only where nothing was ever chosen. If AI text was saved as turned off, it stays off until you choose Gemini.
 - All existing research, scripts, storyboards, and generated files open as before.
-- The version number is still 1.0.0. Raise it before publishing a build of this code.
-- The released version 1.0.0 cannot open a database after this migration. See [Upgrading](UPGRADING.md#going-back).
+- This work is released as version 1.1.0.
+- Version 1.0.0 cannot open a database after this migration. See [Upgrading](UPGRADING.md#going-back).

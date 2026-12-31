@@ -4,7 +4,7 @@
 
 GeoChronicle is a Windows desktop application for making documentary videos about history and geopolitics. It covers the whole way from research and script to maps, narration, editing, and the finished MP4. Projects stay on your computer, and videos are rendered there too.
 
-**Current status:** version 1.0.0, with the Gemini-centered AI of Phase 9 on the main branch and not yet in a release. AI providers have been tested only with simulated answers, not with real accounts. What was checked, and how, is in the [QA report](docs/QA-REPORT.md); known limitations are in the [development log](DEVELOPMENT-LOG.md).
+**Current status:** version 1.1.0, the first release with the Gemini-centered AI of Phase 9. AI providers have been tested only with simulated answers, not with real accounts. What was checked, and how, is in the [QA report](docs/QA-REPORT.md); known limitations are in the [development log](DEVELOPMENT-LOG.md).
 
 ## Download
 
@@ -12,7 +12,7 @@ Get the installer or the portable copy from the [latest release](https://github.
 
 ## Screenshots
 
-The pictures show version 1.0.0 with a small example project. Phase 9 has since added to Content Studio, AI Studio, and Settings.
+The pictures show version 1.0.0 with a small example project. Version 1.1.0 has since added to Content Studio, AI Studio, and Settings.
 
 ### Dashboard
 

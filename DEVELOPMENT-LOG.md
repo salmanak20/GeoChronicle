@@ -511,3 +511,11 @@ Listed in the [Phase 8 report](docs/PHASE-8-REPORT.md#limitations).
 
 - Go through the [steps with a real account](docs/PHASE_9_GEMINI_INTEGRATION.md#10-testing-instructions).
 - Then decide whether Gemini speech can take the place of ElevenLabs.
+
+## 2026-12-31: Version 1.1.0
+
+The first release with Phase 9. The version number was raised, and the guides and release notes were updated. No program code was changed.
+
+- All checks passed on the released files, including an upgrade from an installed 1.0.0. Results are in the [QA report](docs/QA-REPORT.md#version-110).
+- The Rust test `occupied_local_port_is_not_mistaken_for_the_backend` can fail on a busy computer, because its limit of 8 seconds is close to the normal starting time. It then also leaves its backend running, which keeps the output of `cargo test` open.
+- Still open: a real Gemini account, a clean computer, and a signed installer.

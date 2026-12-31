@@ -4,11 +4,11 @@ For Windows 10 (version 1803 or later) and Windows 11, 64-bit. Python and FFmpeg
 
 ## Installer
 
-1. Run `GeoChronicle-1.0.0-setup.exe`. No administrator rights are needed.
+1. Run `GeoChronicle-1.1.0-setup.exe`. No administrator rights are needed.
 2. The installer is not signed, so Windows may show **Windows protected your PC**. Compare the file with `SHA256SUMS.txt`, then choose **More info → Run anyway**. To see a file's checksum:
 
    ```powershell
-   Get-FileHash .\GeoChronicle-1.0.0-setup.exe -Algorithm SHA256
+   Get-FileHash .\GeoChronicle-1.1.0-setup.exe -Algorithm SHA256
    ```
 
 3. Choose the program folder. The default is `%LOCALAPPDATA%\Programs\GeoChronicle`. The installer refuses `%LOCALAPPDATA%\GeoChronicle`, because that folder holds your projects.
@@ -27,7 +27,7 @@ GeoChronicle displays its interface with Microsoft Edge WebView2, which is part 
 
 ## Portable copy
 
-Unpack `GeoChronicle-1.0.0-portable.zip` to a folder you can write to and start `GeoChronicle.exe`. Projects, backups, and settings stay in the `data` folder beside the program, so the whole folder can be moved. Keep `portable.txt`: without it, the program uses the normal data folder.
+Unpack `GeoChronicle-1.1.0-portable.zip` to a folder you can write to and start `GeoChronicle.exe`. Projects, backups, and settings stay in the `data` folder beside the program, so the whole folder can be moved. Keep `portable.txt`: without it, the program uses the normal data folder.
 
 Two things do not travel with the folder: API keys, which Windows keeps for your account on this computer, and WebView2, which must be installed on each computer.
 

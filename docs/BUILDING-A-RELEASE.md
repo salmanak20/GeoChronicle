@@ -31,7 +31,7 @@ python tests\release\acceptance.py --app build\portable\GeoChronicle --work C:\T
 This starts the packaged backend with an empty `PATH` apart from Windows itself, so nothing installed on the computer can help it. It creates a project, renders a video, checks the file, cancels, restarts, kills the backend during a render, and tries broken databases and FFmpeg files. The work folder must be empty, and the real data folder is refused. `--full` renders at 1080p.
 
 ```powershell
-.\tests\release\installer.ps1 -Setup release\GeoChronicle-1.0.0-setup.exe -Work C:\Temp\gc-installer
+.\tests\release\installer.ps1 -Setup release\GeoChronicle-1.1.0-setup.exe -Work C:\Temp\gc-installer
 ```
 
 This installs, starts, and removes GeoChronicle, with all project data in the work folder. `-Newer` adds an upgrade to the given later version, and `-Database` starts from a copy of an existing database. It refuses to run where GeoChronicle is or was installed; use a virtual machine or Windows Sandbox there. The pages of the installer have to be looked at by hand.

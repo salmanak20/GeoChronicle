@@ -17,9 +17,9 @@ If the check fails, nothing is changed and GeoChronicle offers to restore a back
 
 Development builds used the same data folder, so existing projects open directly. Version 1.0.0 updates the database from `0011_advanced_editing` to `0012_ai_cameras_templates`, after making a backup.
 
-## Phase 9 development builds
+## From 1.0.0 to 1.1.0
 
-These update the database from `0012_ai_cameras_templates` to `0013_ai_engine`, after making a backup. The update only adds tables and columns. Saved API keys and provider choices stay as they are.
+Version 1.1.0, like the Phase 9 development builds before it, updates the database from `0012_ai_cameras_templates` to `0013_ai_engine`, after making a backup. The update only adds tables and columns. Saved API keys and provider choices stay as they are.
 
 ## Going back
 

@@ -124,3 +124,21 @@ Tested on December 30, 2026, on the same computer. This code is not part of the 
 - **Simulated:** every answer from Gemini. The tests check the exact request, retries, cut-off and malformed answers, wrong keys, missing credit, cancellation, and that no key reaches the log, the database, or the interface.
 - **Real:** the packaged app and backend, the database, FFmpeg, and the update from the 1.0.0 database.
 - **Not repeated:** the installer test and the 1080p run. The installer was built but not installed.
+
+## Version 1.1.0
+
+Tested on December 31, 2026, on the same computer, with the files that were released.
+
+| Suite | Passed | Failed | Blocked |
+| --- | --- | --- | --- |
+| Backend, `pytest` | 314 | 0 | 0 |
+| Frontend, `vitest` | 180 | 0 | 0 |
+| Rust, unit and lifecycle | 50 | 0 | 0 |
+| Portable copy, `acceptance.py`, 720p | 43 | 0 | 0 |
+| Installer, `installer.ps1`, upgrade from 1.0.0 | 22 | 0 | 0 |
+| Installer, `installer.ps1`, new installation | 16 | 0 | 0 |
+| Gemini with a real account | 0 | 0 | 1 |
+
+- **Upgrade:** installed 1.0.0, started it, and installed 1.1.0 over it. The database went from `0012_ai_cameras_templates` to `0013_ai_engine`, and the backup made before it still has the old version. Both passed SQLite's integrity check. The database held no projects.
+- **Failed once, then passed:** the Rust test for an occupied port, while the backend tests ran at the same time. It allows 8 seconds for a start that takes 5 to 7 alone. It passed four times in a row afterwards.
+- **Not repeated:** the 1080p run. A clean computer, Windows 10, and the installer's pages are still not tested.

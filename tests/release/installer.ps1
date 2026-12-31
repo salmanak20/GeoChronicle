@@ -1,7 +1,7 @@
 <#
 Installs, starts, upgrades, and removes GeoChronicle, and checks each step.
 
-  .\tests\release\installer.ps1 -Setup release\GeoChronicle-1.0.0-setup.exe -Work C:\Temp\gc-installer [-Newer <setup of a later version>]
+  .\tests\release\installer.ps1 -Setup release\GeoChronicle-1.1.0-setup.exe -Work C:\Temp\gc-installer [-Newer <setup of a later version>]
 
 It refuses to run where GeoChronicle is or was installed. All project data goes to the work folder.
 #>
